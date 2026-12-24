@@ -24,7 +24,7 @@ use zapzap_core::audio;
 use zapzap_core::call::{Audio, Calls, Event as CallEvent, Lines};
 use zapzap_core::contacts::ContactBook;
 use zapzap_core::reactions::{Reactions, ME};
-use zapzap_core::link::{clock_at, commands, stamp_at, contacts_reply, say, Command};
+use zapzap_core::link::{civil_date, clock_at, commands, contacts_reply, last_seen_text, say, stamp_at, Command};
 use zapzap_core::trim;
 
 #[cfg(all(target_os = "linux", target_env = "gnu"))]
@@ -606,34 +606,6 @@ async fn load_history(shared: &Shared, client: &Arc<Client>) {
     state.asked_phone.clear();
     show_history(&mut state, recents, client.pn());
     say(&["OPEN"]);
-}
-
-/// "visto por último hoje às 09:48", from Brasilia calendar days.
-fn last_seen_text(now: i64, seen: i64) -> String {
-    const OFFSET: i64 = -3 * 3600;
-    let days_ago = (now + OFFSET).div_euclid(86_400) - (seen + OFFSET).div_euclid(86_400);
-    let time = clock_at(seen);
-    match days_ago {
-        i64::MIN..=0 => format!("visto por último hoje às {time}"),
-        1 => format!("visto por último ontem às {time}"),
-        _ => {
-            let (_, month, day) = civil_date(seen + OFFSET);
-            format!("visto por último em {day:02}/{month:02} às {time}")
-        }
-    }
-}
-
-/// (year, month, day) of a day count since 1970-01-01 (Howard Hinnant's civil-from-days).
-fn civil_date(unix_seconds: i64) -> (i64, i64, i64) {
-    let z = unix_seconds.div_euclid(86_400) + 719_468;
-    let era = z.div_euclid(146_097);
-    let doe = z.rem_euclid(146_097);
-    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let day = doy - (153 * mp + 2) / 5 + 1;
-    let month = if mp < 10 { mp + 3 } else { mp - 9 };
-    (yoe + era * 400 + i64::from(month <= 2), month, day)
 }
 
 async fn on_event(shared: Shared, event: Arc<whatsapp_rust::wacore::types::events::Event>, client: Arc<Client>) {

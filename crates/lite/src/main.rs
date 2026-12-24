@@ -1,6 +1,7 @@
 mod idle;
 mod net;
 mod prekeys;
+mod presence;
 mod receive;
 mod send;
 mod signal_store;
@@ -28,6 +29,8 @@ type Failure = Box<dyn std::error::Error>;
 
 const KEEPALIVE_MS: i32 = 25_000;
 const SERVER: &str = "s.whatsapp.net";
+const FIRST_DELAY: Duration = Duration::from_secs(1);
+const LONGEST_DELAY: Duration = Duration::from_secs(30);
 
 fn random<const N: usize>() -> io::Result<[u8; N]> {
     let mut bytes = [0; N];
@@ -53,22 +56,22 @@ fn load_device(store: &store::Store) -> Result<Device, Failure> {
     Ok(device)
 }
 
-struct Session {
+struct Session<'a> {
     socket: net::WebSocket,
     frames: FrameDecoder,
     write: Option<(NoiseCipher, u32)>,
     read: Option<(NoiseCipher, u32)>,
     idle: idle::Idle,
-    input: idle::Input,
+    input: &'a mut idle::Input,
     sent: u32,
     written: Instant,
     quiet: u32,
 }
 
-impl Session {
-    fn open(device: &Device) -> Result<Self, Failure> {
+impl<'a> Session<'a> {
+    fn open(device: &Device, input: &'a mut idle::Input) -> Result<Self, Failure> {
         let socket = net::WebSocket::open(&BASE64_STANDARD.encode(random::<16>()?))?;
-        let mut session = Session { socket, frames: FrameDecoder::new(), write: None, read: None, idle: idle::Idle::new()?, input: Default::default(), sent: 0, written: Instant::now(), quiet: 0 };
+        let mut session = Session { socket, frames: FrameDecoder::new(), write: None, read: None, idle: idle::Idle::new()?, input, sent: 0, written: Instant::now(), quiet: 0 };
         let payload = waproto::codec::client_payload_to_vec(&device.get_client_payload());
         let mut handshake = XxHandshakeState::new(device.noise_key.clone(), payload, &WA_CONN_HEADER)?;
         let hello = handshake.build_client_hello()?;
@@ -178,7 +181,7 @@ fn save(store: &store::Store, device: &Device) -> Result<(), Failure> {
     Ok(store.put("device", &serde_json::to_vec(device)?)?)
 }
 
-fn paired(session: &mut Session, store: &store::Store, device: &mut Device, iq: &NodeRef<'_>, success: &NodeRef<'_>) -> Result<(), Failure> {
+fn paired(session: &mut Session<'_>, store: &store::Store, device: &mut Device, iq: &NodeRef<'_>, success: &NodeRef<'_>) -> Result<(), Failure> {
     let id = iq.get_attr("id").map(|v| v.as_str().into_owned()).ok_or("pair-success without id")?;
     let state = DeviceState { identity_key: device.identity_key.clone(), noise_key: device.noise_key.clone(), adv_secret_key: device.adv_secret_key };
     let identity = PairUtils::extract_device_identity_bytes(success).ok_or("pair-success without identity")?;
@@ -204,7 +207,7 @@ fn paired(session: &mut Session, store: &store::Store, device: &mut Device, iq: 
     session.send_node(&PairUtils::build_pair_success_response(&id, signed, key_index))
 }
 
-fn deliver(session: &mut Session, screen: &mut ui::Screen, output: send::Output) -> Result<(), Failure> {
+fn deliver(session: &mut Session<'_>, screen: &mut ui::Screen, output: send::Output) -> Result<(), Failure> {
     for node in &output.nodes {
         session.send_node(node)?;
     }
@@ -217,25 +220,49 @@ fn deliver(session: &mut Session, screen: &mut ui::Screen, output: send::Output)
     Ok(())
 }
 
-fn command(session: &mut Session, signal: &SignalStore, device: &Device, screen: &mut ui::Screen, outbox: &mut send::Outbox, line: &str) -> Result<(), Failure> {
-    let Some(Command::Send { chat, text } | Command::Reply { chat, text, .. }) = parse_command(line) else { return Ok(()) };
-    let Some(to) = screen.chat(chat) else { return Ok(()) };
-    match outbox.send(signal, device, &to, &text) {
-        Ok((id, output)) => {
-            say(&["SENT", &chat.to_string(), &id]);
-            deliver(session, screen, output)
+fn command(signal: &SignalStore, device: &Device, screen: &mut ui::Screen, outbox: &mut send::Outbox, line: &str) -> send::Output {
+    match parse_command(line) {
+        Some(Command::Send { chat, text } | Command::Reply { chat, text, .. }) => {
+            let Some(to) = screen.chat(chat) else { return Default::default() };
+            match outbox.send(signal, device, &to, &text) {
+                Ok((id, output)) => {
+                    say(&["SENT", &chat.to_string(), &id]);
+                    output
+                }
+                Err(error) => {
+                    eprintln!("cannot send: {error}");
+                    say(&["SENDFAIL", &chat.to_string()]);
+                    Default::default()
+                }
+            }
         }
-        Err(error) => {
-            eprintln!("cannot send: {error}");
-            say(&["SENDFAIL", &chat.to_string()]);
-            Ok(())
+        Some(Command::View { chat }) => {
+            let nodes = screen.chat(chat).filter(|jid| !jid.to_string().ends_with("@g.us")).map(|jid| presence::subscribe(&jid));
+            send::Output { nodes: nodes.into_iter().collect(), ..Default::default() }
+        }
+        _ => Default::default(),
+    }
+}
+
+fn pause(input: &mut idle::Input, idle: &idle::Idle, time: Duration, mut handle: impl FnMut(&str)) {
+    let until = Instant::now() + time;
+    loop {
+        while let Some(line) = input.line() {
+            handle(&line);
+        }
+        let left = until.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return;
+        }
+        if idle.wait(-1, left.as_millis() as i32 + 1).input {
+            input.fill();
         }
     }
 }
 
 const UPLOAD_ID: &str = "prekeys";
 
-fn upload_keys(session: &mut Session, signal: &SignalStore, device: &Device) -> Result<PreKeyUploadSpec, Failure> {
+fn upload_keys(session: &mut Session<'_>, signal: &SignalStore, device: &Device) -> Result<PreKeyUploadSpec, Failure> {
     let spec = prekeys::prepare(signal, device, prekeys::BATCH)?;
     let mut wire = Vec::new();
     if !spec.encode_iq_direct(UPLOAD_ID, &mut wire)? {
@@ -245,14 +272,15 @@ fn upload_keys(session: &mut Session, signal: &SignalStore, device: &Device) -> 
     Ok(spec)
 }
 
-fn serve(mut session: Session, store: &store::Store, signal: &SignalStore, screen: &mut ui::Screen, outbox: &mut send::Outbox, device: &mut Device) -> Result<End, Failure> {
+fn serve(mut session: Session<'_>, store: &store::Store, signal: &SignalStore, screen: &mut ui::Screen, outbox: &mut send::Outbox, device: &mut Device, delay: &mut Duration) -> Result<End, Failure> {
     let mut upload: Option<PreKeyUploadSpec> = None;
     let mut references: VecDeque<String> = VecDeque::new();
     let mut rotate: Option<Instant> = None;
     let mut first = true;
     loop {
         while let Some(line) = session.input.line() {
-            command(&mut session, signal, device, screen, outbox, &line)?;
+            let output = command(signal, device, screen, outbox, &line);
+            deliver(&mut session, screen, output)?;
         }
         if outbox.deadline().is_some_and(|at| Instant::now() >= at) {
             let output = outbox.tick(signal, device)?;
@@ -316,6 +344,8 @@ fn serve(mut session: Session, store: &store::Store, signal: &SignalStore, scree
                     save(store, device)?;
                 }
                 session.request("passive", "set", "active")?;
+                session.send_node(&presence::available(&device.push_name))?;
+                *delay = FIRST_DELAY;
                 if !device.server_has_prekeys {
                     upload = Some(upload_keys(&mut session, signal, device)?);
                 }
@@ -338,6 +368,11 @@ fn serve(mut session: Session, store: &store::Store, signal: &SignalStore, scree
                 }
                 Err(error) => eprintln!("cannot keep a message: {error}"),
             },
+            "presence" | "chatstate" => {
+                if let Some((from, text)) = presence::incoming(&node, wacore::time::now_secs_u64() as i64) {
+                    screen.presence(&from, &text)?;
+                }
+            }
             "ib" => {
                 if let Some(preview) = node.get_optional_child("offline_preview") {
                     let count = preview.get_attr("count").map(|v| v.as_str().into_owned()).unwrap_or_default();
@@ -388,26 +423,50 @@ fn run() -> Result<(), Failure> {
     receive::create_tables(&database)?;
     send::create_tables(&database)?;
     let mut screen = ui::Screen::new(&database)?;
-    say(&["NOTICE", "Conectando ao WhatsApp..."]);
-
-    if let Some((primary, secondary, tertiary)) = wacore::version::parse_sw_js(&net::latest_script()?) {
-        (device.app_version_primary, device.app_version_secondary, device.app_version_tertiary) = (primary, secondary, tertiary);
+    let mut outbox = send::Outbox::new();
+    if device.pn.is_some() {
+        screen.load()?;
+    } else {
+        say(&["NOTICE", "Conectando ao WhatsApp..."]);
     }
 
-    let mut outbox = send::Outbox::new();
+    let mut input = idle::Input::default();
+    let idle = idle::Idle::new()?;
+    let mut versioned = false;
+    let mut delay = FIRST_DELAY;
     loop {
         let signal = SignalStore::for_device(&database, &device);
-        let end = serve(Session::open(&device)?, &store, &signal, &mut screen, &mut outbox, &mut device);
+        let attempt = (|| {
+            if !versioned {
+                if let Some((primary, secondary, tertiary)) = wacore::version::parse_sw_js(&net::latest_script()?) {
+                    (device.app_version_primary, device.app_version_secondary, device.app_version_tertiary) = (primary, secondary, tertiary);
+                }
+                versioned = true;
+            }
+            let session = Session::open(&device, &mut input)?;
+            serve(session, &store, &signal, &mut screen, &mut outbox, &mut device, &mut delay)
+        })();
         outbox.disconnected();
-        match end? {
-            End::Reconnect => {}
-            End::Unlinked => {
+        match attempt {
+            Ok(End::Reconnect) => {}
+            Ok(End::Unlinked) => {
                 store.forget_signal()?;
                 save(&store, &Device::new())?;
                 say(&["NOTICE", "Este aparelho foi desconectado da conta."]);
                 return Ok(());
             }
+            Err(error) => {
+                eprintln!("{error}");
+                versioned = false;
+                if device.pn.is_none() {
+                    say(&["NOTICE", "Sem conexão. Tentando de novo..."]);
+                }
+            }
         }
+        pause(&mut input, &idle, delay, |line| {
+            command(&signal, &device, &mut screen, &mut outbox, line);
+        });
+        delay = (delay * 2).min(LONGEST_DELAY);
     }
 }
 

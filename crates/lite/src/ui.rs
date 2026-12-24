@@ -91,6 +91,16 @@ impl Screen {
         self.chats.get(index).cloned()
     }
 
+    pub fn presence(&self, from: &Jid, text: &str) -> Result<()> {
+        let from = receive::resolve(&self.database, &from.to_non_ad())?;
+        for (index, chat) in self.chats.iter().enumerate() {
+            if receive::resolve(&self.database, chat)? == from {
+                say(&["PRESENCE", &index.to_string(), text]);
+            }
+        }
+        Ok(())
+    }
+
     pub fn progress(&self, chat: &Jid, progress: Progress) {
         let Some(index) = self.chats.iter().position(|known| known == chat) else { return };
         let line = match progress {
