@@ -73,7 +73,7 @@ impl Connection {
         SignalProtocolError::BackendError("sqlite", Box::new(SqliteError { code, message }))
     }
 
-    fn execute(&self, sql: &CStr) -> Result<()> {
+    pub(crate) fn execute(&self, sql: &CStr) -> Result<()> {
         let code = unsafe {
             ffi::sqlite3_exec(
                 self.raw,
@@ -147,7 +147,7 @@ impl<'a> Statement<'a> {
         c_int::try_from(length).map_err(|_| state_error("value too large"))
     }
 
-    fn bind_text(&mut self, index: c_int, value: &'a str) -> Result<()> {
+    pub(crate) fn bind_text(&mut self, index: c_int, value: &'a str) -> Result<()> {
         let length = self.length(value.len())?;
         self.check(unsafe {
             ffi::sqlite3_bind_text(self.raw, index, value.as_ptr().cast(), length, None)
@@ -173,7 +173,7 @@ impl<'a> Statement<'a> {
         }
     }
 
-    fn blob(&self) -> &[u8] {
+    pub(crate) fn blob(&self) -> &[u8] {
         unsafe {
             let data: *const c_void = ffi::sqlite3_column_blob(self.raw, 0);
             let length = ffi::sqlite3_column_bytes(self.raw, 0);

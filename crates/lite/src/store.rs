@@ -45,7 +45,7 @@ impl Store {
 
     pub fn forget_signal(&self) -> Result<(), String> {
         let done = self.0.with_raw(|db| unsafe {
-            sql::sqlite3_exec(db, c"DELETE FROM sessions; DELETE FROM identities; DELETE FROM prekeys; DELETE FROM signed_prekeys; DELETE FROM sender_keys".as_ptr(), None, null_mut(), null_mut())
+            sql::sqlite3_exec(db, c"DELETE FROM sessions; DELETE FROM identities; DELETE FROM prekeys; DELETE FROM signed_prekeys; DELETE FROM sender_keys; DELETE FROM lid_pn; DELETE FROM messages; DELETE FROM retries; DELETE FROM peer_data; DELETE FROM names".as_ptr(), None, null_mut(), null_mut())
         });
         (done == sql::SQLITE_OK).then_some(()).ok_or_else(|| "cannot clear the old keys".into())
     }

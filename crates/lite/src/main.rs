@@ -1,12 +1,14 @@
 mod idle;
 mod net;
 mod prekeys;
+mod receive;
 mod signal_store;
 mod store;
+mod ui;
 
 use base64::prelude::{Engine, BASE64_STANDARD};
 use std::collections::VecDeque;
-use std::io::{self, Read, Write};
+use std::io::{self, Read};
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 use signal_store::{Database, SignalStore};
@@ -19,6 +21,7 @@ use wacore::store::Device;
 use wacore_binary::builder::NodeBuilder;
 use wacore_binary::consts::WA_CONN_HEADER;
 use wacore_binary::{Node, NodeRef};
+use zapzap_core::link::say;
 
 type Failure = Box<dyn std::error::Error>;
 
@@ -31,13 +34,6 @@ fn random<const N: usize>() -> io::Result<[u8; N]> {
     Ok(bytes)
 }
 
-fn say(fields: &[&str]) {
-    let mut out = io::stdout().lock();
-    if writeln!(out, "{}", fields.join("\t")).and_then(|()| out.flush()).is_err() {
-        std::process::exit(0);
-    }
-}
-
 fn data_directory() -> Option<PathBuf> {
     let base = std::env::var_os("XDG_DATA_HOME").map(PathBuf::from).filter(|p| p.is_absolute());
     let base = base.or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".local/share")))?;
@@ -46,7 +42,10 @@ fn data_directory() -> Option<PathBuf> {
 
 fn load_device(store: &store::Store) -> Result<Device, Failure> {
     if let Some(bytes) = store.get("device") {
-        return Ok(serde_json::from_slice(&bytes)?);
+        let mut device: Device = serde_json::from_slice(&bytes)?;
+        let fresh = Device::new();
+        (device.device_props, device.client_profile) = (fresh.device_props, fresh.client_profile);
+        return Ok(device);
     }
     let device = Device::new();
     store.put("device", &serde_json::to_vec(&device)?)?;
@@ -197,7 +196,7 @@ fn upload_keys(session: &mut Session, signal: &SignalStore, device: &Device) -> 
     Ok(spec)
 }
 
-fn serve(mut session: Session, store: &store::Store, signal: &SignalStore, device: &mut Device) -> Result<End, Failure> {
+fn serve(mut session: Session, store: &store::Store, signal: &SignalStore, screen: &mut ui::Screen, device: &mut Device) -> Result<End, Failure> {
     let mut upload: Option<PreKeyUploadSpec> = None;
     let mut references: VecDeque<String> = VecDeque::new();
     let mut rotate: Option<Instant> = None;
@@ -256,8 +255,23 @@ fn serve(mut session: Session, store: &store::Store, signal: &SignalStore, devic
                 if !device.server_has_prekeys {
                     upload = Some(upload_keys(&mut session, signal, device)?);
                 }
-                say(&["NOTICE", "Conectado. Este motor ainda não mostra mensagens."]);
+                let mut updates = Vec::new();
+                if let (Some(lid), Some(pn)) = (&device.lid, &device.pn) {
+                    receive::learn(signal.database(), lid, pn, &mut updates)?;
+                }
+                screen.load()?;
             }
+            "message" => match receive::receive(signal, device, &node) {
+                Ok(received) => {
+                    for answer in &received.nodes {
+                        session.send_node(answer)?;
+                    }
+                    for update in received.updates {
+                        screen.apply(update)?;
+                    }
+                }
+                Err(error) => eprintln!("cannot keep a message: {error}"),
+            },
             "ib" => {
                 if let Some(preview) = node.get_optional_child("offline_preview") {
                     let count = preview.get_attr("count").map(|v| v.as_str().into_owned()).unwrap_or_default();
@@ -275,7 +289,7 @@ fn serve(mut session: Session, store: &store::Store, signal: &SignalStore, devic
                     if let Some(participant) = attribute("participant") {
                         ack = ack.attr("participant", participant);
                     }
-                    if let (Some(kind), true) = (attribute("type"), tag != "message") {
+                    if let Some(kind) = attribute("type") {
                         ack = ack.attr("type", kind);
                     }
                     session.send_node(&ack.build())?;
@@ -305,7 +319,8 @@ fn run() -> Result<(), Failure> {
     let database = Database::open(&directory.join("lite.db"))?;
     let store = store::Store::open(&database)?;
     let mut device = load_device(&store)?;
-    let signal = SignalStore::for_device(&database, &device);
+    receive::create_tables(&database)?;
+    let mut screen = ui::Screen::new(&database)?;
     say(&["NOTICE", "Conectando ao WhatsApp..."]);
 
     if let Some((primary, secondary, tertiary)) = wacore::version::parse_sw_js(&net::latest_script()?) {
@@ -313,9 +328,12 @@ fn run() -> Result<(), Failure> {
     }
 
     loop {
-        match serve(Session::open(&device)?, &store, &signal, &mut device)? {
+        let signal = SignalStore::for_device(&database, &device);
+        match serve(Session::open(&device)?, &store, &signal, &mut screen, &mut device)? {
             End::Reconnect => {}
             End::Unlinked => {
+                store.forget_signal()?;
+                save(&store, &Device::new())?;
                 say(&["NOTICE", "Este aparelho foi desconectado da conta."]);
                 return Ok(());
             }

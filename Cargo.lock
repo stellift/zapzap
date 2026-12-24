@@ -3415,6 +3415,7 @@ dependencies = [
  "wacore-binary",
  "waproto",
  "webpki-roots",
+ "zapzap-core",
 ]
 
 [[package]]
