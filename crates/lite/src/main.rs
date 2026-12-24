@@ -146,7 +146,7 @@ impl<'a> Session<'a> {
         let (cipher, counter) = self.read.as_mut().ok_or("not connected")?;
         cipher.decrypt_in_place_with_counter(*counter, &mut frame)?;
         *counter += 1;
-        Ok(Some(wacore_binary::util::unpack(&frame)?.into_owned()))
+        Ok(stanza::open(&frame))
     }
 
     fn keepalive(&mut self) -> Result<(), Failure> {

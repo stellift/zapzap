@@ -9,7 +9,8 @@ use std::time::Duration;
 pub type Tls = StreamOwned<ClientConnection, TcpStream>;
 
 const HOST: &str = "web.whatsapp.com";
-const MAX_MESSAGE: usize = 1 << 20;
+const MAX_SCRIPT: usize = 1 << 20;
+const MAX_MESSAGE: usize = 1 << 25;
 
 fn connect(host: &str) -> io::Result<Tls> {
     let provider = Arc::new(rustls::crypto::ring::default_provider());
@@ -46,7 +47,7 @@ pub fn latest_script() -> io::Result<String> {
             Err(error) if error.kind() == io::ErrorKind::UnexpectedEof => break,
             Err(error) => return Err(error),
         }
-        if body.len() > MAX_MESSAGE {
+        if body.len() > MAX_SCRIPT {
             break;
         }
     }
@@ -104,26 +105,52 @@ impl WebSocket {
     }
 
     pub fn receive(&mut self) -> io::Result<(u8, Vec<u8>)> {
-        let mut head = [0u8; 2];
-        self.0.read_exact(&mut head)?;
-        let len = match head[1] & 0x7f {
-            126 => {
-                let mut bytes = [0u8; 2];
-                self.0.read_exact(&mut bytes)?;
-                u16::from_be_bytes(bytes) as usize
-            }
-            127 => {
-                let mut bytes = [0u8; 8];
-                self.0.read_exact(&mut bytes)?;
-                u64::from_be_bytes(bytes) as usize
-            }
-            n => n as usize,
-        };
-        if len > MAX_MESSAGE || head[1] & 0x80 != 0 {
-            return Err(io::Error::other("unexpected websocket frame"));
+        read_message(&mut self.0)
+    }
+}
+
+fn read_message(stream: &mut impl Read) -> io::Result<(u8, Vec<u8>)> {
+    let mut head = [0u8; 2];
+    stream.read_exact(&mut head)?;
+    let len = match head[1] & 0x7f {
+        126 => {
+            let mut bytes = [0u8; 2];
+            stream.read_exact(&mut bytes)?;
+            u16::from_be_bytes(bytes) as usize
         }
-        let mut payload = vec![0; len];
-        self.0.read_exact(&mut payload)?;
-        Ok((head[0] & 0x0f, payload))
+        127 => {
+            let mut bytes = [0u8; 8];
+            stream.read_exact(&mut bytes)?;
+            u64::from_be_bytes(bytes) as usize
+        }
+        n => n as usize,
+    };
+    if len > MAX_MESSAGE || head[1] & 0x80 != 0 {
+        return Err(io::Error::other("unexpected websocket frame"));
+    }
+    let mut payload = vec![0; len];
+    stream.read_exact(&mut payload)?;
+    Ok((head[0] & 0x0f, payload))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn message(kind: u8, len: u64, sent: usize) -> io::Result<(u8, Vec<u8>)> {
+        let mut bytes = vec![kind, 127];
+        bytes.extend_from_slice(&len.to_be_bytes());
+        bytes.resize(10 + sent, 7);
+        read_message(&mut bytes.as_slice())
+    }
+
+    #[test]
+    fn a_packet_as_large_as_the_protocol_allows_is_read() {
+        let largest = (1 << 24) + 2;
+        let (kind, data) = message(0x82, largest as u64, largest).unwrap();
+        assert_eq!((kind, data.len()), (2, largest));
+        assert!(message(0x82, 1 << 40, 16).is_err());
+        assert!(message(0x82, 32, 16).is_err());
+        assert!(read_message(&mut [0x82, 0x81, 0, 0, 0, 0, 1].as_slice()).is_err());
     }
 }

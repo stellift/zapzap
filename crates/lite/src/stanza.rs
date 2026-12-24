@@ -16,6 +16,16 @@ const SILENT: [&str; 10] = [
     "xmlstreamend",
 ];
 
+pub fn open(packet: &[u8]) -> Option<Vec<u8>> {
+    let opened = wacore_binary::util::unpack(packet).and_then(|data| {
+        wacore_binary::marshal::unmarshal_ref(&data)?;
+        Ok(data.into_owned())
+    });
+    opened
+        .map_err(|error| eprintln!("cannot read a packet: {error}"))
+        .ok()
+}
+
 pub fn is_message(node: &NodeRef<'_>) -> bool {
     node.tag == "message" || node.tag == "status" && from_status(node)
 }
@@ -244,5 +254,15 @@ mod tests {
         assert_eq!(end(&[("reason", "405")]), None);
         assert_eq!(end(&[]), None);
         assert_eq!(ending(&node("ib", &[], vec![]).as_node_ref()), None);
+    }
+    #[test]
+    fn a_packet_that_makes_no_sense_is_skipped() {
+        let good = wacore_binary::marshal::marshal(&node("ib", &[], vec![])).unwrap();
+        let data = open(&good).unwrap();
+        let read = wacore_binary::marshal::unmarshal_ref(&data).unwrap();
+        assert_eq!(read.tag, "ib");
+        for bad in [&[][..], &[0], &[0, 255, 1, 2], &[2, 1, 2, 3], &good[..good.len() - 1]] {
+            assert!(open(bad).is_none(), "{bad:?}");
+        }
     }
 }
