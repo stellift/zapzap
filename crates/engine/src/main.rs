@@ -2,21 +2,22 @@
 //! decryption, history, calls) instead of a hand-made one. It speaks the same line protocol to the ui
 //! as `zapzap-core --demo` (see the ui's `handle_line`), so the ui cannot tell them apart.
 //!
-//! What reaches the ui today: the pairing QR, the connection state, incoming messages and voice-call
-//! rings. What the ui can ask for: send a text, decline a call. Answering a call needs the media
-//! plane (relay transport, audio devices), which is not wired: the caller is told the call was declined.
+//! What reaches the ui today: the pairing QR, the connection state, incoming messages and voice calls.
+//! What the ui can ask for: send a text; place, take and end a one-to-one voice call (see `voice`).
 
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
 use tokio::sync::mpsc;
 use whatsapp_rust::prelude::*;
+use whatsapp_rust::voip::CallHandle;
 use whatsapp_rust::wacore::proto_helpers::{build_quote_context_with_info, MessageBuilderExt, MessageExt};
 use whatsapp_rust::wacore_binary::JidExt;
 use whatsapp_rust::wacore::types::call::{CallAction, IncomingCall};
 use whatsapp_rust::wacore::types::events::EventKind;
 use whatsapp_rust_chat_store::ChatStore;
 mod media;
+mod voice;
 
 use media::{media_of, Media};
 use zapzap_core::audio;
@@ -51,6 +52,10 @@ struct State {
     calls: Calls,
     /// The voice call that is ringing, so the ui's "Recusar" knows what to reject.
     ringing: Option<IncomingCall>,
+    /// The call being set up or going on.
+    live: Option<Live>,
+    /// Numbers the calls, so what ends late does not end the next one.
+    calls_placed: u64,
     /// The ui refers to conversations by number: the position of their JID in this list.
     chats: Vec<(Jid, String)>,
     /// Recent messages the ui may answer: what an answer has to quote.
@@ -70,6 +75,19 @@ struct State {
     /// The conversation the ui has open.
     viewing: Option<usize>,
 }
+
+/// A call of ours or one we took.
+struct Live {
+    token: u64,
+    /// The connection's handle, once the call is set up.
+    handle: Option<Arc<CallHandle>>,
+    /// The programs on the microphone and the speaker.
+    _devices: voice::Devices,
+    muted: bool,
+}
+
+/// How long a call of ours rings before we give up.
+const RING_SECONDS: u64 = 60;
 
 /// A message kept so that an answer to it can quote it.
 struct Quotable {
@@ -617,7 +635,8 @@ fn civil_date(unix_seconds: i64) -> (i64, i64, i64) {
     (yoe + era * 400 + i64::from(month <= 2), month, day)
 }
 
-async fn on_event(shared: Shared, event: Arc<whatsapp_rust::wacore::types::events::Event>, own_jid: Option<Jid>) {
+async fn on_event(shared: Shared, event: Arc<whatsapp_rust::wacore::types::events::Event>, client: Arc<Client>) {
+    let own_jid = client.pn();
     use whatsapp_rust::wacore::types::events::Event;
     use whatsapp_rust::wacore::types::presence::ReceiptType;
     let mut state = shared.lock().expect("state");
@@ -658,16 +677,40 @@ async fn on_event(shared: Shared, event: Arc<whatsapp_rust::wacore::types::event
             }
         }
         Event::SelfPushNameUpdated(update) => say(&["PROFILE", &update.new_name]),
-        Event::IncomingCall(call) => {
-            let is_voice = matches!(call.action, CallAction::Offer { is_video: false, group_jid: None, .. });
-            if !is_voice || state.ringing.is_some() {
-                return;
+        Event::IncomingCall(call) => match &call.action {
+            CallAction::Offer { is_video: false, group_jid: None, .. } => {
+                let caller = call.notify.clone().filter(|name| !name.is_empty()).unwrap_or_else(|| call.from.user.to_string());
+                let out = state.calls.handle(CallEvent::Incoming(caller), &audio_state());
+                if out.reject_busy {
+                    let (client, call) = (client.clone(), call.clone());
+                    tokio::spawn(async move {
+                        if let Err(error) = client.voip().reject(&call).await {
+                            eprintln!("busy reject failed: {error}");
+                        }
+                    });
+                } else if !out.lines.is_empty() {
+                    state.ringing = Some(call.clone());
+                    tell_ui(out.lines);
+                }
             }
-            let caller = call.notify.clone().filter(|name| !name.is_empty()).unwrap_or_else(|| call.from.user.to_string());
-            let out = state.calls.handle(CallEvent::Incoming(caller), &audio_state());
-            state.ringing = Some(call.clone());
-            tell_ui(out.lines);
-        }
+            // What the other side did with a call of ours, or did to end one.
+            CallAction::Accept { .. } if is_live(&state, call.action.call_id()) => {
+                tell_ui(state.calls.handle(CallEvent::PeerAnswered, &audio_state()).lines);
+            }
+            // A busy device speaks for itself only: the others may still answer.
+            CallAction::Reject { reason, .. } if reason.as_deref() != Some("busy") && is_live(&state, call.action.call_id()) => {
+                finish_call(&mut state, "Chamada recusada");
+            }
+            CallAction::Terminate { .. } => {
+                if state.ringing.as_ref().is_some_and(|ringing| ringing.action.call_id() == call.action.call_id()) {
+                    state.ringing = None;
+                    tell_ui(state.calls.handle(CallEvent::PeerEnded(String::new()), &audio_state()).lines);
+                } else if is_live(&state, call.action.call_id()) {
+                    finish_call(&mut state, "");
+                }
+            }
+            _ => {}
+        },
         Event::MissedCall(missed) => {
             if state.ringing.as_ref().is_some_and(|call| call.action.call_id() == missed.call_id) {
                 state.ringing = None;
@@ -754,6 +797,189 @@ async fn send_reaction(shared: &Shared, client: &Arc<Client>, chat: usize, id: &
     let mut state = shared.lock().expect("state");
     state.reactions.set(chat, id, ME, &emoji);
     say(&state.reactions.line(chat, id).iter().map(String::as_str).collect::<Vec<_>>());
+}
+
+/// Whether `call_id` names the call that is going on (one still being set up has no id yet).
+fn is_live(state: &State, call_id: &str) -> bool {
+    state.live.as_ref().is_some_and(|live| live.handle.as_ref().is_some_and(|handle| handle.call_id() == call_id))
+}
+
+/// Ends the call on our side (the other side already knows): devices closed, the ui told.
+fn finish_call(state: &mut State, reason: &str) {
+    if let Some(live) = state.live.take() {
+        if let Some(handle) = live.handle {
+            tokio::spawn(async move { handle.hangup().await });
+        }
+        tell_ui(state.calls.handle(CallEvent::PeerEnded(reason.to_string()), &audio_state()).lines);
+    }
+}
+
+/// The account a call to `name` goes to: a conversation or a contact of that name, or a phone number.
+async fn find_to_call(shared: &Shared, client: &Arc<Client>, name: &str) -> Option<Jid> {
+    let known = {
+        let state = shared.lock().expect("state");
+        let mut same = state.chats.iter().filter(|(jid, shown)| shown == name && !jid.is_group());
+        let first = same.next().map(|(jid, _)| jid.clone());
+        // Two people by one name: ringing the wrong one is worse than not ringing.
+        if same.next().is_some() {
+            return None;
+        }
+        first.or_else(|| state.book.id_of(name).and_then(|id| id.parse::<Jid>().ok()))
+    };
+    if known.is_some() {
+        return known;
+    }
+    let digits: String = name.chars().filter(char::is_ascii_digit).collect();
+    if digits.len() < 8 || name.chars().any(char::is_alphabetic) {
+        return None;
+    }
+    let found = client.contacts().is_on_whatsapp(&[Jid::pn(digits.as_str())]).await.ok()?;
+    found.into_iter().find(|entry| entry.is_registered).map(|entry| entry.jid.to_non_ad())
+}
+
+/// Opens the microphone and the speaker for a new call and notes it as the current one.
+#[allow(clippy::type_complexity)]
+fn open_call(state: &mut State) -> Option<(u64, async_channel::Receiver<Vec<i16>>, async_channel::Sender<Vec<i16>>)> {
+    match voice::open() {
+        Ok((devices, microphone, speaker)) => {
+            state.calls_placed += 1;
+            state.live = Some(Live { token: state.calls_placed, handle: None, _devices: devices, muted: false });
+            Some((state.calls_placed, microphone, speaker))
+        }
+        Err(error) => {
+            eprintln!("cannot open the audio devices: {error}");
+            state.calls.handle(CallEvent::Hangup, &audio_state());
+            say(&["CALLSTATE", "failed", "Não foi possível usar o áudio", "As ligações precisam dos programas parec e pacat (pacote pulseaudio-utils). No Windows ainda não funcionam."]);
+            None
+        }
+    }
+}
+
+/// Keeps the handle of the call numbered `token` and watches for its end. A call hung up while it was
+/// being set up is ended now.
+fn adopt_call(shared: &Shared, client: &Arc<Client>, token: u64, handle: CallHandle) {
+    let handle = Arc::new(handle);
+    {
+        let mut state = shared.lock().expect("state");
+        match &mut state.live {
+            Some(live) if live.token == token => {
+                handle.set_muted(live.muted);
+                live.handle = Some(handle.clone());
+            }
+            _ => {
+                let client = client.clone();
+                tokio::spawn(async move { end_on_wire(&client, &handle).await });
+                return;
+            }
+        }
+    }
+    let shared = shared.clone();
+    tokio::spawn(async move {
+        handle.wait_ended().await;
+        let mut state = shared.lock().expect("state");
+        if state.live.as_ref().is_some_and(|live| live.token == token) {
+            finish_call(&mut state, "");
+        }
+    });
+}
+
+/// The call numbered `token` could not be set up.
+fn call_setup_failed(shared: &Shared, token: u64, error: impl std::fmt::Display) {
+    eprintln!("call failed: {error}");
+    let mut state = shared.lock().expect("state");
+    if state.live.as_ref().is_some_and(|live| live.token == token) {
+        state.live = None;
+        state.calls.handle(CallEvent::Hangup, &audio_state());
+        say(&["CALLSTATE", "failed", "A ligação falhou", "Não foi possível completar a ligação. Tente de novo."]);
+    }
+}
+
+/// Rings `jid`. Set up on a task of its own, so that hanging up is not kept waiting.
+fn place_call(shared: &Shared, client: &Arc<Client>, jid: Jid, name: String) {
+    let mut state = shared.lock().expect("state");
+    let out = state.calls.handle(CallEvent::Dial(name), &audio_state());
+    if !out.lines.is_empty() {
+        tell_ui(out.lines);
+        return;
+    }
+    if state.live.is_some() {
+        return;
+    }
+    let Some((token, microphone, speaker)) = open_call(&mut state) else { return };
+    drop(state);
+    let (shared, client) = (shared.clone(), client.clone());
+    tokio::spawn(async move {
+        match client.voip().call(&jid).audio(microphone, speaker).start().await {
+            Ok(handle) => adopt_call(&shared, &client, token, handle),
+            Err(error) => return call_setup_failed(&shared, token, error),
+        }
+        tokio::time::sleep(std::time::Duration::from_secs(RING_SECONDS)).await;
+        let unanswered = {
+            let mut state = shared.lock().expect("state");
+            if !state.live.as_ref().is_some_and(|live| live.token == token) {
+                return;
+            }
+            // Only a call still ringing answers to the timeout.
+            let out = state.calls.handle(CallEvent::RingTimeout, &audio_state());
+            if out.lines.is_empty() {
+                return;
+            }
+            tell_ui(out.lines);
+            state.live.take().and_then(|live| live.handle)
+        };
+        if let Some(handle) = unanswered {
+            end_on_wire(&client, &handle).await;
+        }
+    });
+}
+
+/// Takes the call that is ringing.
+fn answer_call(shared: &Shared, client: &Arc<Client>) {
+    let mut state = shared.lock().expect("state");
+    let Some(call) = state.ringing.take() else { return };
+    let out = state.calls.handle(CallEvent::Answer, &audio_state());
+    let opened = if out.lines.is_empty() { open_call(&mut state) } else { None };
+    tell_ui(out.lines);
+    drop(state);
+    let (shared, client) = (shared.clone(), client.clone());
+    tokio::spawn(async move {
+        let Some((token, microphone, speaker)) = opened else {
+            // No sound here: let the caller know rather than ring on.
+            if let Err(error) = client.voip().reject(&call).await {
+                eprintln!("reject failed: {error}");
+            }
+            return;
+        };
+        match client.voip().accept(&call).audio(microphone, speaker).start().await {
+            Ok(handle) => adopt_call(&shared, &client, token, handle),
+            Err(error) => call_setup_failed(&shared, token, error),
+        }
+    });
+}
+
+/// Tells the other side the call is over and closes our end.
+async fn end_on_wire(client: &Arc<Client>, handle: &CallHandle) {
+    if let Err(error) = client.voip().terminate(handle.call_id(), &handle.peer_jid(), handle.call_creator()).await {
+        eprintln!("terminate failed: {error}");
+    }
+    handle.hangup().await;
+}
+
+/// The ui's "Recusar" and "Desligar".
+async fn hang_up(shared: &Shared, client: &Arc<Client>) {
+    let (ringing, live) = {
+        let mut state = shared.lock().expect("state");
+        tell_ui(state.calls.handle(CallEvent::Hangup, &audio_state()).lines);
+        (state.ringing.take(), state.live.take())
+    };
+    if let Some(call) = ringing {
+        if let Err(error) = client.voip().reject(&call).await {
+            eprintln!("reject failed: {error}");
+        }
+    }
+    if let Some(handle) = live.and_then(|live| live.handle) {
+        end_on_wire(client, &handle).await;
+    }
 }
 
 /// What the ui typed, one command at a time.
@@ -897,28 +1123,31 @@ async fn serve_commands(shared: Shared, client: Arc<Client>, mut commands: mpsc:
                     say(&["SHOWCHAT", &chat.to_string()]);
                 }
             }
-            Command::Dial { name } => {
-                eprintln!("the ui asked to call {name}; outgoing calls are not implemented");
-                say(&["CALLSTATE", "failed", "Ligações indisponíveis", "As ligações de voz ainda não estão implementadas no ZapZap. Por enquanto só a interface existe."]);
+            Command::Dial { name } => match find_to_call(&shared, &client, &name).await {
+                Some(jid) => place_call(&shared, &client, jid, name),
+                None => say(&["CALLSTATE", "failed", "Não foi possível ligar", "Não encontramos esse contato no WhatsApp."]),
+            },
+            Command::DialChat { chat } => {
+                let target = shared.lock().expect("state").chats.get(chat).cloned();
+                match target {
+                    Some((jid, name)) if !jid.is_group() => place_call(&shared, &client, jid, name),
+                    _ => say(&["CALLSTATE", "failed", "Não foi possível ligar", "Ligações em grupo ainda não são suportadas."]),
+                }
             }
-            Command::Answer | Command::Hangup => {
-                let answering = matches!(command, Command::Answer);
-                let call = {
-                    let mut state = shared.lock().expect("state");
-                    state.calls.handle(CallEvent::Hangup, &audio_state());
-                    state.ringing.take()
-                };
-                if let Some(call) = call {
-                    if let Err(error) = client.voip().reject(&call).await {
-                        eprintln!("reject failed: {error}");
-                    }
-                    if answering {
-                        say(&["CALLSTATE", "failed", "Não foi possível atender", "O ZapZap ainda não consegue transmitir áudio: a ligação foi recusada."]);
+            Command::Answer => answer_call(&shared, &client),
+            Command::Hangup => hang_up(&shared, &client).await,
+            Command::CallMute { muted } => {
+                let mut state = shared.lock().expect("state");
+                if let Some(live) = &mut state.live {
+                    live.muted = muted;
+                    if let Some(handle) = &live.handle {
+                        handle.set_muted(muted);
                     }
                 }
             }
         }
     }
+    hang_up(&shared, &client).await;
     // The ui closed the pipe (on Windows nothing else would end this process).
     let history = shared.lock().expect("state").history.clone();
     if let Some(history) = history {
@@ -1014,7 +1243,7 @@ async fn run() {
             None
         }
     };
-    let shared: Shared = Arc::new(Mutex::new(State { calls: Calls::new(), ringing: None, chats: Vec::new(), recent: Vec::new(), book: ContactBook::new(), reactions: Reactions::default(), removed: Vec::new(), history: history.clone(), asked_phone: Vec::new(), active: Vec::new(), viewing: None }));
+    let shared: Shared = Arc::new(Mutex::new(State { calls: Calls::new(), ringing: None, live: None, calls_placed: 0, chats: Vec::new(), recent: Vec::new(), book: ContactBook::new(), reactions: Reactions::default(), removed: Vec::new(), history: history.clone(), asked_phone: Vec::new(), active: Vec::new(), viewing: None }));
     let (message_state, event_state, connected_state) = (shared.clone(), shared.clone(), shared.clone());
     let unlinked_marker = directory.join(UNLINKED);
     let bot = Bot::builder()
@@ -1053,7 +1282,7 @@ async fn run() {
                 EventKind::StarUpdate,
                 EventKind::Presence,
             ],
-            move |event, client| on_event(event_state.clone(), event, client.pn()),
+            move |event, client| on_event(event_state.clone(), event, client),
         )
         .build()
         .await;
@@ -1193,7 +1422,7 @@ mod tests {
     #[test]
     fn only_the_latest_messages_are_kept_for_quoting_and_ids_are_needed() {
         let jid: Jid = "5511000000001@s.whatsapp.net".parse().unwrap();
-        let mut state = State { calls: Calls::new(), ringing: None, chats: Vec::new(), recent: Vec::new(), book: ContactBook::new(), reactions: Reactions::default(), removed: Vec::new(), history: None, asked_phone: Vec::new(), active: Vec::new(), viewing: None };
+        let mut state = State { calls: Calls::new(), ringing: None, live: None, calls_placed: 0, chats: Vec::new(), recent: Vec::new(), book: ContactBook::new(), reactions: Reactions::default(), removed: Vec::new(), history: None, asked_phone: Vec::new(), active: Vec::new(), viewing: None };
         for n in 0..(QUOTABLE + 10) {
             state.remember(&jid, &format!("id{n}"), &jid, false, "texto");
         }
@@ -1205,7 +1434,7 @@ mod tests {
     #[test]
     fn long_quoted_texts_are_cut() {
         let jid: Jid = "5511000000001@s.whatsapp.net".parse().unwrap();
-        let mut state = State { calls: Calls::new(), ringing: None, chats: Vec::new(), recent: Vec::new(), book: ContactBook::new(), reactions: Reactions::default(), removed: Vec::new(), history: None, asked_phone: Vec::new(), active: Vec::new(), viewing: None };
+        let mut state = State { calls: Calls::new(), ringing: None, live: None, calls_placed: 0, chats: Vec::new(), recent: Vec::new(), book: ContactBook::new(), reactions: Reactions::default(), removed: Vec::new(), history: None, asked_phone: Vec::new(), active: Vec::new(), viewing: None };
         state.remember(&jid, "x", &jid, false, &"a".repeat(1000));
         assert_eq!(state.recent[0].text.chars().count(), QUOTED_TEXT);
     }
@@ -1228,7 +1457,7 @@ mod tests {
 
     #[test]
     fn a_new_conversation_takes_the_quietest_number_but_not_the_open_one() {
-        let mut state = State { calls: Calls::new(), ringing: None, chats: Vec::new(), recent: Vec::new(), book: ContactBook::new(), reactions: Reactions::default(), removed: Vec::new(), history: None, asked_phone: Vec::new(), active: Vec::new(), viewing: None };
+        let mut state = State { calls: Calls::new(), ringing: None, live: None, calls_placed: 0, chats: Vec::new(), recent: Vec::new(), book: ContactBook::new(), reactions: Reactions::default(), removed: Vec::new(), history: None, asked_phone: Vec::new(), active: Vec::new(), viewing: None };
         let jid = |n: usize| -> Jid { format!("55110000{n:05}@s.whatsapp.net").parse().unwrap() };
         for n in 0..MAX_CHATS {
             assert_eq!(chat_number(&mut state, &jid(n), "", n as i64), Some(n));
@@ -1255,7 +1484,7 @@ mod tests {
 
     #[test]
     fn the_ui_learns_each_conversation_once() {
-        let mut state = State { calls: Calls::new(), ringing: None, chats: Vec::new(), recent: Vec::new(), book: ContactBook::new(), reactions: Reactions::default(), removed: Vec::new(), history: None, asked_phone: Vec::new(), active: Vec::new(), viewing: None };
+        let mut state = State { calls: Calls::new(), ringing: None, live: None, calls_placed: 0, chats: Vec::new(), recent: Vec::new(), book: ContactBook::new(), reactions: Reactions::default(), removed: Vec::new(), history: None, asked_phone: Vec::new(), active: Vec::new(), viewing: None };
         let jid: Jid = "5511000000001@s.whatsapp.net".parse().unwrap();
         let recent = || Recent { timestamp: 1, jid: jid.clone(), name: "Ana".into(), unread: 1, messages: vec![HistoryMessage { from_me: false, at: 1, id: "A1".into(), reply: String::new(), text: "oi".into(), media: None, sender: None, who: String::new() }] };
         show_history(&mut state, vec![recent()], None);

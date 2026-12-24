@@ -2031,6 +2031,8 @@ pub enum Hit {
     FindOpen,
     ChatMenu,
     HeaderInfo,
+    /// The phone button of the conversation's header.
+    HeaderCall,
     InfoClose,
     InfoRow(usize),
     InfoPanel,
@@ -2195,6 +2197,9 @@ pub fn hit_test(x: i32, y: i32, window_w: i32, window_h: i32, chat: &Chat) -> Hi
     }
     if y < HEADER_H && (x - (window_w - 92)).pow(2) + (y - HEADER_H / 2).pow(2) <= 20 * 20 {
         return Hit::FindOpen;
+    }
+    if y < HEADER_H && (x - (window_w - 148)).pow(2) + (y - HEADER_H / 2).pow(2) <= 20 * 20 {
+        return Hit::HeaderCall;
     }
     if let Some((index, at_x, at_y)) = chat.message_menu {
         let (mx, my, mw, mh) = message_menu_rect(at_x, at_y, window_w, window_h, message_menu_items(chat, index));

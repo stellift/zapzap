@@ -23,7 +23,7 @@ O motor usa uma cópia enxuta do [whatsapp-rust](https://github.com/jlucaso1/wha
 
 - Cliente não oficial: o WhatsApp pode suspender contas que o usam.
 - Não abre nem envia fotos, áudios, vídeos ou documentos (só mostra a prévia).
-- Não faz nem atende ligações.
+- Ligações de voz individuais são experimentais, só no Linux (usam `parec`/`pacat`) e sem cancelamento de eco: use fones. Não há ligação em grupo nem de vídeo.
 - Quebras de linha aparecem como espaços, e textos acima de 2 KiB são cortados.
 - A lista guarda as 48 conversas com atividade mais recente.
 

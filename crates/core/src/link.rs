@@ -28,6 +28,10 @@ pub enum Command {
     Dial { name: String },
     Answer,
     Hangup,
+    /// The ui's call button of a conversation.
+    DialChat { chat: usize },
+    /// The microphone switched off (or back on) during a call.
+    CallMute { muted: bool },
     /// The ui opened this conversation: its number must not be given to another one.
     View { chat: usize },
     /// The ui wants the last message of this conversation shown as a desktop notification.
@@ -130,6 +134,12 @@ fn parse_command(line: &str) -> Option<Command> {
     }
     if let Some(rest) = line.strip_prefix("NOTIFY\t") {
         return Some(Command::Notify { chat: rest.parse().ok()? });
+    }
+    if let Some(rest) = line.strip_prefix("DIALCHAT\t") {
+        return Some(Command::DialChat { chat: rest.parse().ok()? });
+    }
+    if let Some(rest) = line.strip_prefix("CALLMUTE\t") {
+        return Some(Command::CallMute { muted: rest == "1" });
     }
     let mut fields = line.splitn(3, '\t');
     match (fields.next()?, fields.next(), fields.next()) {

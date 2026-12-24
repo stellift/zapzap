@@ -8,8 +8,9 @@ name = "zapzap-engine"
 path = "src/main.rs"
 
 [dependencies]
-whatsapp-rust = { version = "0.7", default-features = false, features = ["tokio-runtime", "tokio-transport", "ureq-client", "sqlite-storage"] }
+whatsapp-rust = { version = "0.7", default-features = false, features = ["tokio-runtime", "tokio-transport", "ureq-client", "sqlite-storage", "voip-mlow"] }
 whatsapp-rust-chat-store = { path = "../../../whatsapp-rust/storages/chat-store" }
+async-channel = "2"
 jpeg-decoder = { version = "0.3", default-features = false }
 tokio = { version = "1", features = ["rt", "sync", "time", "macros"] }
 zapzap-core = { path = "../core" }

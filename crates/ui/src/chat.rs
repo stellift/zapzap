@@ -1336,6 +1336,30 @@ impl Chat {
         sys::write_all(1, line);
     }
 
+    /// The phone button of the open conversation: the core is told which one (`DIALCHAT chat`), since two
+    /// people may go by one name.
+    pub fn call_conversation(&mut self) {
+        if self.call_phase != CallPhase::Idle || !self.open {
+            return;
+        }
+        let mut name = [0u8; NAME_CAPACITY];
+        let shown = self.conversations[self.selected].name();
+        let len = shown.len();
+        name[..len].copy_from_slice(shown.as_bytes());
+        if let Ok(name) = core::str::from_utf8(&name[..len]) {
+            self.set_call_name(name);
+        }
+        self.call_phase = CallPhase::Ringing;
+        self.muted = false;
+        write_command(b"DIALCHAT\t", self.selected, b"\n");
+    }
+
+    /// The call screen's microphone button (`CALLMUTE 1|0`).
+    pub fn toggle_call_mute(&mut self) {
+        self.muted = !self.muted;
+        Self::tell_core(if self.muted { b"CALLMUTE\t1\n" } else { b"CALLMUTE\t0\n" });
+    }
+
     /// We call `name`: the core is told, and the call rings until it says the other side answered.
     pub fn start_call(&mut self, name: &str) {
         if self.call_phase != CallPhase::Idle {
