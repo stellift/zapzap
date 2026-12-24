@@ -71,19 +71,31 @@ impl Screen {
             let Some((chat, ts)) = row.split_once('\u{1f}') else { continue };
             let Ok(jid) = chat.parse::<Jid>() else { continue };
             let index = self.add(&jid, &clock_at(ts.parse().unwrap_or(0)))?.to_string();
-            let messages = self.rows(c"SELECT sender || char(31) || id || char(31) || ts || char(31) || from_me || char(31) || text FROM messages WHERE chat=?1 ORDER BY ts DESC LIMIT 8", Some(chat))?;
+            let messages = self.rows(c"SELECT sender || char(31) || id || char(31) || ts || char(31) || from_me || char(31) || reply || char(31) || text FROM messages WHERE chat=?1 ORDER BY ts DESC LIMIT 8", Some(chat))?;
             for message in messages.iter().take(SHOWN_MESSAGES).rev() {
-                let fields: Vec<&str> = message.splitn(5, '\u{1f}').collect();
-                let [sender, id, ts, from_me, text] = fields[..] else { continue };
-                say(&["MSG", &index, from_me, "0", &stamp_at(ts.parse().unwrap_or(0)), id, "", text]);
+                let fields: Vec<&str> = message.splitn(6, '\u{1f}').collect();
+                let [sender, id, ts, from_me, reply, text] = fields[..] else { continue };
+                say(&["MSG", &index, from_me, "0", &stamp_at(ts.parse().unwrap_or(0)), id, reply, text]);
+                let (mine, counts) = receive::reactions_of(&self.database, &jid, id)?;
+                if !counts.is_empty() {
+                    say(&["REACTIONS", &index, id, &mine, &counts]);
+                }
                 if from_me == "0" && chat.ends_with("@g.us") {
                     if let Ok(sender) = sender.parse::<Jid>() {
                         say(&["WHO", &index, id, &self.name_of(&sender)?]);
                     }
                 }
             }
+            self.count(&jid, &clock_at(ts.parse().unwrap_or(0)))?;
         }
         say(&["OPEN"]);
+        Ok(())
+    }
+
+    fn count(&self, jid: &Jid, time: &str) -> Result<()> {
+        let Some(index) = self.chats.iter().position(|known| known == jid) else { return Ok(()) };
+        let unread = receive::unread(&self.database, jid)?.min(255);
+        say(&["CHAT", &index.to_string(), &unread.to_string(), time, &self.name_of(jid)?, ""]);
         Ok(())
     }
 
@@ -128,6 +140,15 @@ impl Screen {
                     say(&["REVOKED", &index.to_string(), &id, if from_me { "1" } else { "0" }]);
                 }
             }
+            Update::Reacted { chat, id, mine, counts } => {
+                if let Some(index) = self.chats.iter().position(|known| *known == chat) {
+                    say(&["REACTIONS", &index.to_string(), &id, &mine, &counts]);
+                }
+            }
+            Update::Seen { chat } => {
+                let last = self.rows(c"SELECT max(ts) FROM messages WHERE chat=?1", Some(&chat.to_string()))?.pop();
+                self.count(&chat, &clock_at(last.and_then(|ts| ts.parse().ok()).unwrap_or(0)))?;
+            }
             Update::Moved { .. } => self.load()?,
         }
         Ok(())
@@ -144,7 +165,7 @@ impl Screen {
             return self.load();
         }
         let index = self.add(&message.chat, &clock_at(message.ts))?.to_string();
-        say(&["MSG", &index, if message.from_me { "1" } else { "0" }, "0", &stamp_at(message.ts), &message.id, "", &message.text]);
+        say(&["MSG", &index, if message.from_me { "1" } else { "0" }, "0", &stamp_at(message.ts), &message.id, &message.reply, &message.text]);
         if message.is_group && !message.from_me {
             say(&["WHO", &index, &message.id, &self.name_of(&message.sender)?]);
         }

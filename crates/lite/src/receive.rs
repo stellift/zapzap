@@ -30,11 +30,23 @@ use crate::signal_store::{poll_ready, Connection, Database, SignalStore};
 
 const SCHEMA: &CStr = c"
 CREATE TABLE IF NOT EXISTS lid_pn(lid TEXT PRIMARY KEY NOT NULL, pn TEXT NOT NULL UNIQUE) WITHOUT ROWID;
-CREATE TABLE IF NOT EXISTS messages(chat TEXT NOT NULL, sender TEXT NOT NULL, id TEXT NOT NULL, ts INTEGER NOT NULL, from_me INTEGER NOT NULL, text TEXT NOT NULL, PRIMARY KEY(chat, id, sender)) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS messages(chat TEXT NOT NULL, sender TEXT NOT NULL, id TEXT NOT NULL, ts INTEGER NOT NULL, from_me INTEGER NOT NULL, text TEXT NOT NULL, reply TEXT NOT NULL DEFAULT '', read INTEGER NOT NULL DEFAULT 1, PRIMARY KEY(chat, id, sender)) WITHOUT ROWID;
 CREATE INDEX IF NOT EXISTS messages_by_time ON messages(chat, ts);
 CREATE TABLE IF NOT EXISTS retries(chat TEXT NOT NULL, id TEXT NOT NULL, sender TEXT NOT NULL, count INTEGER NOT NULL, ts INTEGER NOT NULL, PRIMARY KEY(chat, id, sender)) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS peer_data(id TEXT PRIMARY KEY NOT NULL, message BLOB NOT NULL);
+CREATE TABLE IF NOT EXISTS reactions(chat TEXT NOT NULL, id TEXT NOT NULL, person TEXT NOT NULL, emoji TEXT NOT NULL, ts INTEGER NOT NULL, PRIMARY KEY(chat, id, person)) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS group_modes(chat TEXT PRIMARY KEY NOT NULL, lid INTEGER NOT NULL) WITHOUT ROWID;
 ";
+
+const INDEXES: &CStr = c"
+CREATE INDEX IF NOT EXISTS messages_unread ON messages(chat) WHERE read=0;
+CREATE INDEX IF NOT EXISTS messages_to_tell ON messages(chat, sender) WHERE read=2;
+";
+
+pub(crate) const UNREAD: u32 = 0;
+pub(crate) const SEEN: u32 = 1;
+pub(crate) const ME: &str = "me";
+const SHOWN_REACTIONS: usize = 3;
 
 const RETRY_LIFETIME: u32 = 14 * 24 * 60 * 60;
 const ONLY_ON_PHONE: &str = "Mensagem disponível só no celular";
@@ -53,6 +65,7 @@ pub struct Incoming {
     pub ts: i64,
     pub id: String,
     pub text: String,
+    pub reply: String,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -67,6 +80,15 @@ pub enum Update {
         chat: Jid,
         id: String,
         from_me: bool,
+    },
+    Reacted {
+        chat: Jid,
+        id: String,
+        mine: String,
+        counts: String,
+    },
+    Seen {
+        chat: Jid,
     },
     Moved {
         from: Jid,
@@ -96,7 +118,95 @@ struct Envelope<'a> {
 }
 
 pub fn create_tables(database: &Database) -> Result<()> {
-    database.lock().execute(SCHEMA)
+    let connection = database.lock();
+    connection.execute(SCHEMA)?;
+    if connection.prepare(c"SELECT reply FROM messages").is_err() {
+        connection.execute(c"ALTER TABLE messages ADD COLUMN reply TEXT NOT NULL DEFAULT ''")?;
+    }
+    if connection.prepare(c"SELECT read FROM messages").is_err() {
+        connection.execute(c"ALTER TABLE messages ADD COLUMN read INTEGER NOT NULL DEFAULT 1")?;
+    }
+    connection.execute(INDEXES)
+}
+
+pub fn unread(database: &Database, chat: &Jid) -> Result<u32> {
+    let key = chat.to_string();
+    let connection = database.lock();
+    let mut statement =
+        connection.prepare(c"SELECT count(*) FROM messages WHERE chat=?1 AND read=0")?;
+    statement.bind_text(1, &key)?;
+    statement.step()?;
+    Ok(seconds(statement.integer()))
+}
+
+pub fn reactions_of(database: &Database, chat: &Jid, id: &str) -> Result<(String, String)> {
+    let key = chat.to_string();
+    let connection = database.lock();
+    let mut statement = connection.prepare(c"SELECT person || char(31) || emoji FROM reactions WHERE chat=?1 AND id=?2 AND emoji<>'' ORDER BY ts, person")?;
+    statement.bind_text(1, &key)?;
+    statement.bind_text(2, id)?;
+    let mut mine = String::new();
+    let mut counts: Vec<(String, usize)> = Vec::new();
+    while statement.step()? {
+        let row = String::from_utf8_lossy(statement.blob()).into_owned();
+        let Some((person, emoji)) = row.split_once('\u{1f}') else {
+            continue;
+        };
+        if person == ME {
+            mine = emoji.into();
+        }
+        match counts.iter_mut().find(|(known, _)| known == emoji) {
+            Some((_, count)) => *count += 1,
+            None => counts.push((emoji.into(), 1)),
+        }
+    }
+    counts.sort_by_key(|(_, count)| std::cmp::Reverse(*count));
+    let pairs: Vec<String> = counts
+        .iter()
+        .take(SHOWN_REACTIONS)
+        .map(|(emoji, count)| format!("{emoji}:{}", (*count).min(99)))
+        .collect();
+    Ok((mine, pairs.join(" ")))
+}
+
+pub(crate) fn react(
+    database: &Database,
+    chat: &Jid,
+    id: &str,
+    person: &str,
+    emoji: &str,
+    ts: i64,
+) -> Result<Option<Update>> {
+    let key = chat.to_string();
+    {
+        let connection = database.lock();
+        let mut statement = connection.prepare(c"INSERT INTO reactions(chat, id, person, emoji, ts) SELECT ?1, ?2, ?3, ?4, ?5 WHERE EXISTS(SELECT 1 FROM messages WHERE chat=?1 AND id=?2) ON CONFLICT(chat, id, person) DO UPDATE SET emoji=excluded.emoji, ts=excluded.ts WHERE excluded.ts>=ts")?;
+        statement.bind_text(1, &key)?;
+        statement.bind_text(2, id)?;
+        statement.bind_text(3, person)?;
+        statement.bind_text(4, emoji)?;
+        statement.bind_id(5, seconds(ts))?;
+        statement.step()?;
+        if !changed(&connection) {
+            return Ok(None);
+        }
+    }
+    let (mine, counts) = reactions_of(database, chat, id)?;
+    Ok(Some(Update::Reacted {
+        chat: chat.clone(),
+        id: id.into(),
+        mine,
+        counts,
+    }))
+}
+
+pub(crate) fn forget_reactions(database: &Database, chat: &Jid, id: &str) -> Result<()> {
+    let key = chat.to_string();
+    let connection = database.lock();
+    let mut statement = connection.prepare(c"DELETE FROM reactions WHERE chat=?1 AND id=?2")?;
+    statement.bind_text(1, &key)?;
+    statement.bind_text(2, id)?;
+    statement.step().map(|_| ())
 }
 
 pub fn receive(signal: &SignalStore, device: &Device, node: &NodeRef<'_>) -> Result<Received> {
@@ -296,6 +406,7 @@ impl Envelope<'_> {
         let mut message = unwrap_device_sent(outer);
         if self.info.source.is_group {
             self.learn_sender_key(&message)?;
+            self.learn_mode()?;
         }
         if peer {
             let protocol = message.protocol_message.as_option();
@@ -343,6 +454,15 @@ impl Envelope<'_> {
             Err(error) if is_storage(&error) => Err(error),
             _ => Ok(()),
         }
+    }
+
+    fn learn_mode(&self) -> Result<()> {
+        let key = self.chat.to_string();
+        let connection = self.signal.database().lock();
+        let mut statement = connection.prepare(c"INSERT INTO group_modes(chat, lid) VALUES(?1, ?2) ON CONFLICT(chat) DO UPDATE SET lid=excluded.lid WHERE lid<>excluded.lid")?;
+        statement.bind_text(1, &key)?;
+        statement.bind_id(2, self.info.source.sender.server.is_lid_family().into())?;
+        statement.step().map(|_| ())
     }
 
     fn learn_migration(&self, message: &wa::Message, updates: &mut Vec<Update>) -> Result<()> {
@@ -400,6 +520,7 @@ impl Envelope<'_> {
                     None,
                 )?
             {
+                forget_reactions(self.signal.database(), &self.chat, id)?;
                 updates.push(Update::Revoked {
                     chat: self.chat.clone(),
                     id: id.into(),
@@ -408,8 +529,10 @@ impl Envelope<'_> {
             }
             return Ok(());
         }
-        if base.reaction_message.is_set()
-            || base.enc_reaction_message.is_set()
+        if let Some(reaction) = base.reaction_message.as_option() {
+            return self.react(reaction, updates);
+        }
+        if base.enc_reaction_message.is_set()
             || base.poll_update_message.is_set()
             || base.pin_in_chat_message.is_set()
             || base.keep_in_chat_message.is_set()
@@ -417,7 +540,34 @@ impl Envelope<'_> {
             return Ok(());
         }
         let text = text_of(message).unwrap_or(Cow::Borrowed(UNSUPPORTED));
-        self.insert(&text, updates)
+        self.insert(&text, replied_id(base), updates)
+    }
+
+    fn react(
+        &self,
+        reaction: &wa::message::ReactionMessage,
+        updates: &mut Vec<Update>,
+    ) -> Result<()> {
+        let Some(id) = reaction.key.as_option().and_then(|key| key.id.as_deref()) else {
+            return Ok(());
+        };
+        let person = match self.info.source.is_from_me {
+            true => ME.into(),
+            false => self.sender.to_non_ad().to_string(),
+        };
+        let ts = reaction
+            .sender_timestamp_ms
+            .map_or(self.info.timestamp.timestamp(), |ms| ms / 1000);
+        let emoji = reaction.text.as_deref().unwrap_or_default();
+        updates.extend(react(
+            self.signal.database(),
+            &self.chat,
+            id,
+            &person,
+            emoji,
+            ts,
+        )?);
+        Ok(())
     }
 
     fn change(&self, sql: &CStr, id: &str, text: Option<&str>) -> Result<bool> {
@@ -434,7 +584,7 @@ impl Envelope<'_> {
         Ok(changed(&connection))
     }
 
-    fn insert(&self, text: &str, updates: &mut Vec<Update>) -> Result<()> {
+    fn insert(&self, text: &str, reply: &str, updates: &mut Vec<Update>) -> Result<()> {
         let database = self.signal.database();
         let sender = self.sender.to_non_ad();
         let (chat_key, sender_key) = (self.chat.to_string(), sender.to_string());
@@ -442,7 +592,7 @@ impl Envelope<'_> {
         {
             let connection = database.lock();
             let mut statement = connection.prepare(
-                c"INSERT OR IGNORE INTO messages(chat, sender, id, ts, from_me, text) VALUES(?1, ?2, ?3, ?4, ?5, ?6)",
+                c"INSERT OR IGNORE INTO messages(chat, sender, id, ts, from_me, text, reply, read) VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?5)",
             )?;
             statement.bind_text(1, &chat_key)?;
             statement.bind_text(2, &sender_key)?;
@@ -450,11 +600,12 @@ impl Envelope<'_> {
             statement.bind_id(4, seconds(ts))?;
             statement.bind_id(5, self.info.source.is_from_me.into())?;
             statement.bind_text(6, text)?;
+            statement.bind_text(7, reply)?;
             statement.step()?;
             if !changed(&connection) {
                 drop(statement);
                 let mut statement = connection.prepare(
-                    c"UPDATE messages SET text=?4 WHERE chat=?1 AND id=?2 AND sender=?3 AND text IN (?5, ?6) AND ?4 NOT IN (?5, ?6)",
+                    c"UPDATE messages SET text=?4, reply=?7 WHERE chat=?1 AND id=?2 AND sender=?3 AND text IN (?5, ?6) AND ?4 NOT IN (?5, ?6)",
                 )?;
                 statement.bind_text(1, &chat_key)?;
                 statement.bind_text(2, &self.info.id)?;
@@ -462,6 +613,7 @@ impl Envelope<'_> {
                 statement.bind_text(4, text)?;
                 statement.bind_text(5, ONLY_ON_PHONE)?;
                 statement.bind_text(6, UNREADABLE)?;
+                statement.bind_text(7, reply)?;
                 statement.step()?;
                 if changed(&connection) {
                     updates.push(Update::Edited {
@@ -484,6 +636,7 @@ impl Envelope<'_> {
             ts,
             id: self.info.id.to_string(),
             text: text.into(),
+            reply: reply.into(),
         }));
         Ok(())
     }
@@ -494,7 +647,7 @@ impl Envelope<'_> {
         {
             return Ok(());
         }
-        self.insert(text, updates)
+        self.insert(text, "", updates)
     }
 
     fn retry_statement(&self, sql: &CStr, count: Option<u8>) -> Result<Option<i64>> {
@@ -587,6 +740,31 @@ fn group_failure(error: &SignalProtocolError) -> Step {
         | SignalProtocolError::InvalidMessage(..) => Step::Retry(RetryReason::InvalidMessage),
         _ => Step::Nack(NackReason::UnhandledError),
     }
+}
+
+fn replied_id(message: &wa::Message) -> &str {
+    macro_rules! find {
+        ($($field:ident),+) => {
+            [$(message
+                .$field
+                .as_option()
+                .and_then(|content| content.context_info.as_option())),+]
+        };
+    }
+    find!(
+        extended_text_message,
+        image_message,
+        video_message,
+        audio_message,
+        document_message,
+        sticker_message,
+        contact_message,
+        location_message
+    )
+    .into_iter()
+    .flatten()
+    .find_map(|context| context.stanza_id.as_deref())
+    .unwrap_or_default()
 }
 
 fn text_of(message: &wa::Message) -> Option<Cow<'_, str>> {
@@ -724,6 +902,12 @@ pub fn learn(database: &Database, one: &Jid, other: &Jid, updates: &mut Vec<Upda
         let moved =
             run(c"UPDATE OR IGNORE messages SET chat=?1||'@lid' WHERE chat=?2||'@s.whatsapp.net'")?;
         let dropped = run(c"DELETE FROM messages WHERE ?1<>'' AND chat=?2||'@s.whatsapp.net'")?;
+        run(
+            c"UPDATE OR IGNORE reactions SET person=?1||'@lid' WHERE person=?2||'@s.whatsapp.net'",
+        )?;
+        run(c"DELETE FROM reactions WHERE ?1<>'' AND person=?2||'@s.whatsapp.net'")?;
+        run(c"UPDATE OR IGNORE reactions SET chat=?1||'@lid' WHERE chat=?2||'@s.whatsapp.net'")?;
+        run(c"DELETE FROM reactions WHERE ?1<>'' AND chat=?2||'@s.whatsapp.net'")?;
         Ok(moved || dropped)
     })?;
     if moved {
@@ -1094,6 +1278,76 @@ mod tests {
     }
 
     #[test]
+    fn an_older_database_gains_the_new_columns() {
+        let me = Side::me();
+        let database = me.signal.database();
+        let old = c"DROP INDEX messages_unread; DROP INDEX messages_to_tell; ALTER TABLE messages DROP COLUMN reply; ALTER TABLE messages DROP COLUMN read; INSERT INTO messages VALUES('a@g.us','b@lid','A1',5,0,'oi')";
+        database.lock().execute(old).unwrap();
+        create_tables(database).unwrap();
+        create_tables(database).unwrap();
+        assert_eq!(
+            me.number(c"SELECT count(*) FROM messages WHERE reply='' AND read=1"),
+            1
+        );
+    }
+
+    #[test]
+    fn a_quote_and_the_unread_count_are_kept() {
+        let (me, other) = pair();
+        let mut message = words("");
+        message.conversation = None;
+        message.extended_text_message = Some(wa::message::ExtendedTextMessage {
+            text: Some("sim".into()),
+            context_info: Some(wa::ContextInfo {
+                stanza_id: Some("Q1".into()),
+                ..Default::default()
+            })
+            .into(),
+            ..Default::default()
+        })
+        .into();
+        let received = me.get(&stanza(
+            &alice(),
+            "A1",
+            &[],
+            vec![other.write(&me, &message)],
+        ));
+        assert_eq!(shown(&received).reply, "Q1");
+        assert_eq!(shown(&received).text, "sim");
+        me.get(&stanza(&alice(), "A2", &[], vec![other.say(&me, "oi")]));
+        assert_eq!(unread(me.signal.database(), &alice()).unwrap(), 2);
+        assert_eq!(
+            me.number(c"SELECT count(*) FROM messages WHERE reply='Q1'"),
+            1
+        );
+    }
+
+    #[test]
+    fn reactions_are_counted_and_the_latest_one_wins() {
+        let me = Side::me();
+        let database = me.signal.database();
+        let chat = alice();
+        me.number(c"SELECT count(*) FROM messages");
+        assert!(react(database, &chat, "A1", ME, "👍", 5).unwrap().is_none());
+        let row = c"INSERT INTO messages(chat, sender, id, ts, from_me, text) VALUES('5511900000002@s.whatsapp.net','5511900000002@s.whatsapp.net','A1',1,0,'oi')";
+        database.lock().execute(row).unwrap();
+        let person = alice().to_string();
+        react(database, &chat, "A1", &person, "😂", 5).unwrap();
+        react(database, &chat, "A1", "x", "👍", 6).unwrap();
+        react(database, &chat, "A1", ME, "👍", 7).unwrap();
+        let line = |chat: &Jid| reactions_of(database, chat, "A1").unwrap();
+        assert_eq!(line(&chat), ("👍".into(), "👍:2 😂:1".into()));
+        assert!(react(database, &chat, "A1", ME, "", 6).unwrap().is_none());
+        react(database, &chat, "A1", ME, "", 8).unwrap();
+        learn(database, &chat, &alice_lid(), &mut Vec::new()).unwrap();
+        assert_eq!(line(&alice_lid()), (String::new(), "😂:1 👍:1".into()));
+        assert_eq!(
+            me.number(c"SELECT count(*) FROM reactions WHERE person='200000000000002@lid'"),
+            1
+        );
+    }
+
+    #[test]
     fn learning_the_lid_keeps_the_session_and_the_conversation() {
         let (me, other) = pair();
         let device = jid("5511900000002:4@s.whatsapp.net");
@@ -1452,7 +1706,7 @@ mod tests {
         let database = me.signal.database();
         database.with_raw(|raw| unsafe {
             let null = std::ptr::null_mut();
-            let sql = c"INSERT INTO messages VALUES('5511900000002@s.whatsapp.net','5511900000001@s.whatsapp.net','M1',1,1,'meu')";
+            let sql = c"INSERT INTO messages(chat, sender, id, ts, from_me, text) VALUES('5511900000002@s.whatsapp.net','5511900000001@s.whatsapp.net','M1',1,1,'meu')";
             assert_eq!(ffi::sqlite3_exec(raw, sql.as_ptr(), None, null, null.cast()), 0);
         });
         let send = |id: &str, message: wa::Message| {

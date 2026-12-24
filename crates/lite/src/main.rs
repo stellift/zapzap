@@ -16,6 +16,7 @@ use std::time::{Duration, Instant};
 use signal_store::{Database, SignalStore};
 use wacore::iq::prekeys::PreKeyUploadSpec;
 use wacore::iq::spec::IqSpec;
+use wacore::libsignal::protocol::SignalProtocolError;
 use wacore::framing::{encode_frame, FrameDecoder};
 use wacore::handshake::{NoiseCipher, XxHandshakeState};
 use wacore::pair::{DeviceState, PairUtils};
@@ -215,26 +216,62 @@ fn deliver(session: &mut Session<'_>, screen: &mut ui::Screen, output: send::Out
         match event {
             send::Event::Screen(update) => screen.apply(update)?,
             send::Event::Progress { chat, progress, .. } => screen.progress(&chat, progress),
+            send::Event::Refused { action, .. } => say(&["STATUS", match action {
+                send::Action::Edit => "Não foi possível editar a mensagem.",
+                send::Action::Delete => "Não foi possível apagar a mensagem.",
+                send::Action::React => "Não foi possível reagir à mensagem.",
+            }]),
         }
     }
     Ok(())
 }
 
+fn sent(chat: usize, result: Result<(String, send::Output), SignalProtocolError>) -> send::Output {
+    match result {
+        Ok((id, output)) => {
+            say(&["SENT", &chat.to_string(), &id]);
+            output
+        }
+        Err(error) => {
+            eprintln!("cannot send: {error}");
+            say(&["SENDFAIL", &chat.to_string()]);
+            Default::default()
+        }
+    }
+}
+
+fn done(result: Result<send::Output, SignalProtocolError>) -> send::Output {
+    result.unwrap_or_else(|error| {
+        eprintln!("cannot do that: {error}");
+        Default::default()
+    })
+}
+
 fn command(signal: &SignalStore, device: &Device, screen: &mut ui::Screen, outbox: &mut send::Outbox, line: &str) -> send::Output {
     match parse_command(line) {
-        Some(Command::Send { chat, text } | Command::Reply { chat, text, .. }) => {
+        Some(Command::Send { chat, text }) => {
             let Some(to) = screen.chat(chat) else { return Default::default() };
-            match outbox.send(signal, device, &to, &text) {
-                Ok((id, output)) => {
-                    say(&["SENT", &chat.to_string(), &id]);
-                    output
-                }
-                Err(error) => {
-                    eprintln!("cannot send: {error}");
-                    say(&["SENDFAIL", &chat.to_string()]);
-                    Default::default()
-                }
-            }
+            sent(chat, outbox.send(signal, device, &to, &text))
+        }
+        Some(Command::Reply { chat, id, text }) => {
+            let Some(to) = screen.chat(chat) else { return Default::default() };
+            sent(chat, outbox.reply(signal, device, &to, &id, &text))
+        }
+        Some(Command::Edit { chat, id, text }) => {
+            let Some(to) = screen.chat(chat) else { return Default::default() };
+            done(outbox.edit(signal, device, &to, &id, &text))
+        }
+        Some(Command::Delete { chat, id }) => {
+            let Some(to) = screen.chat(chat) else { return Default::default() };
+            done(outbox.delete(signal, device, &to, &id))
+        }
+        Some(Command::React { chat, id, emoji }) => {
+            let Some(to) = screen.chat(chat) else { return Default::default() };
+            done(outbox.react(signal, device, &to, &id, &emoji))
+        }
+        Some(Command::MarkRead { chat }) => {
+            let Some(to) = screen.chat(chat) else { return Default::default() };
+            done(outbox.read(signal, device, &to))
         }
         Some(Command::View { chat }) => {
             let nodes = screen.chat(chat).filter(|jid| !jid.to_string().ends_with("@g.us")).map(|jid| presence::subscribe(&jid));

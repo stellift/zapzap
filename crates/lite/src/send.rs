@@ -36,13 +36,20 @@ use wacore::stanza::receipt::{
 use wacore::store::traits::DeviceInfo;
 use wacore::store::Device;
 use wacore::types::jid::{make_sender_key_name, sort_dedup_by_device, JidExt as _};
-use wacore::types::message::AddressingMode;
+use wacore::types::message::{AddressingMode, EditAttribute};
 use wacore::types::presence::ReceiptType;
 use wacore_binary::{CompactString, Jid, JidExt as _, Node, NodeRef};
 use waproto::whatsapp as wa;
 
 use crate::receive::{self, changed, is_storage, lookup, now, phone_of, resolve};
 use crate::signal_store::{poll_ready, state_error, Database, SignalStore};
+
+mod actions;
+
+pub use actions::Action;
+use actions::{localize, settle, wire_person};
+
+const PRIVACY_QUERY: &str = "s0";
 
 const SCHEMA: &CStr = c"
 CREATE TABLE IF NOT EXISTS sent_messages(id TEXT PRIMARY KEY NOT NULL, chat TEXT NOT NULL, message BLOB NOT NULL, ts INTEGER NOT NULL, state INTEGER NOT NULL, phash TEXT NOT NULL DEFAULT '', people INTEGER NOT NULL DEFAULT 1);
@@ -57,7 +64,7 @@ CREATE TABLE IF NOT EXISTS group_members(chat TEXT NOT NULL, person TEXT NOT NUL
 CREATE TABLE IF NOT EXISTS sender_key_devices(chat TEXT NOT NULL, device TEXT NOT NULL, PRIMARY KEY(chat, device)) WITHOUT ROWID;
 ";
 
-const FORGET: &CStr = c"DELETE FROM sent_messages; DELETE FROM sent_receipts; DELETE FROM sent_retries; DELETE FROM renewed_sessions; DELETE FROM device_lists; DELETE FROM groups; DELETE FROM group_members; DELETE FROM sender_key_devices;";
+const FORGET: &CStr = c"DELETE FROM sent_messages; DELETE FROM sent_receipts; DELETE FROM sent_retries; DELETE FROM renewed_sessions; DELETE FROM device_lists; DELETE FROM groups; DELETE FROM group_members; DELETE FROM sender_key_devices; DELETE FROM reactions; DELETE FROM group_modes;";
 
 const QUEUED: u32 = 0;
 const WRITTEN: u32 = 1;
@@ -91,6 +98,11 @@ pub enum Event {
         id: String,
         progress: Progress,
     },
+    Refused {
+        chat: Jid,
+        id: String,
+        action: Action,
+    },
     Screen(receive::Update),
 }
 
@@ -105,6 +117,8 @@ pub struct Outbox {
     wait: Option<Wait>,
     online: bool,
     queries: u32,
+    receipts_hidden: Option<bool>,
+    reading: bool,
 }
 
 struct Wait {
@@ -740,7 +754,10 @@ impl Job {
             .ok_or_else(|| anyhow::anyhow!("no account"))?;
         let devices = self.devices.take().unwrap_or_default();
         let bytes = stored_message(database, &self.id)?;
-        let message = waproto::codec::message_decode(&bytes)?;
+        let mut message = waproto::codec::message_decode(&bytes)?;
+        localize(&mut message, database, device, chat, self.group)?;
+        let bytes = waproto::codec::message_to_vec(&message);
+        let edit = EditAttribute::infer_from_message(&message);
         let local = Local(database);
         let (mut sessions, mut identities, mut prekeys, mut keys) = (
             signal.clone(),
@@ -785,7 +802,7 @@ impl Job {
                             distribution_targets: Some(self.targets.clone()),
                             distribution_policy: SenderKeyDistributionPolicy::BestEffort,
                             phash_devices: Some(&resolved),
-                            edit: None,
+                            edit: edit.as_ref(),
                             extra_nodes: &[],
                             pre_encoded: Some(&bytes),
                         },
@@ -813,7 +830,7 @@ impl Job {
                             to: &to,
                             message: &message,
                             message_id: &self.id,
-                            edit: None,
+                            edit: edit.as_ref(),
                             extra_nodes: &[],
                             devices: &resolved,
                             pre_encoded: Some(&bytes),
@@ -902,7 +919,10 @@ impl Job {
         }
         let resolved = resolve(database, &retry.requester)?;
         let bytes = stored_message(database, &self.id)?;
-        let message = waproto::codec::message_decode(&bytes)?;
+        let mut message = waproto::codec::message_decode(&bytes)?;
+        localize(&mut message, database, device, chat, self.group)?;
+        let bytes = waproto::codec::message_to_vec(&message);
+        let edit = EditAttribute::infer_from_message(&message);
         let bytes = if is_own(device, &retry.requester) && !chat.is_group() {
             None
         } else {
@@ -942,7 +962,7 @@ impl Job {
                     message_id: self.id.clone(),
                     retry_count: retry.count,
                     account: device.account.as_deref(),
-                    edit: None,
+                    edit,
                     pre_encoded: bytes.as_deref(),
                 },
             ))?
@@ -962,14 +982,12 @@ fn own_address(device: &Device, lid: bool) -> &Jid {
 }
 
 fn wire_chat(database: &Database, device: &Device, chat: &Jid) -> Result<Jid> {
-    if is_own(device, chat) {
-        return Ok(own_address(device, device.lid_migrated).to_non_ad());
-    }
-    let resolved = resolve(database, &chat.to_non_ad())?;
-    if device.lid_migrated && device.lid.is_some() {
-        return Ok(resolved);
-    }
-    Ok(phone_of(database, &resolved)?.map_or(resolved, Jid::pn))
+    wire_person(
+        database,
+        device,
+        device.lid_migrated && device.lid.is_some(),
+        chat,
+    )
 }
 
 fn reaches(node: &Node, to: &Jid) -> bool {
@@ -1102,6 +1120,8 @@ impl Outbox {
             wait: None,
             online: false,
             queries: 0,
+            receipts_hidden: None,
+            reading: false,
         }
     }
 
@@ -1135,7 +1155,10 @@ impl Outbox {
         )? {
             self.jobs.push_back(Job::new(id, None));
         }
+        self.reading = true;
         self.drive(signal, device, &mut output)?;
+        self.ask_privacy(&mut output);
+        self.tell_read(database, device, &mut output)?;
         Ok(output)
     }
 
@@ -1146,22 +1169,36 @@ impl Outbox {
         chat: &Jid,
         text: &str,
     ) -> Result<(String, Output)> {
+        let message = wa::Message {
+            conversation: Some(text.into()),
+            ..Default::default()
+        };
+        self.queue(signal, device, chat, &message, Some((text, "")))
+    }
+
+    fn queue(
+        &mut self,
+        signal: &SignalStore,
+        device: &Device,
+        chat: &Jid,
+        message: &wa::Message,
+        shown: Option<(&str, &str)>,
+    ) -> Result<(String, Output)> {
         let database = signal.database();
         let own = device
             .pn
             .as_ref()
             .ok_or_else(|| state_error("there is no account"))?;
-        if !(chat.is_group() || chat.is_pn() || chat.is_lid()) || text.is_empty() {
+        if !(chat.is_group() || chat.is_pn() || chat.is_lid())
+            || shown.is_some_and(|(text, _)| text.is_empty())
+        {
             return Err(state_error("this message cannot be sent"));
         }
         let chat = resolve(database, &chat.to_non_ad())?.to_string();
         let sender = resolve(database, own)?.to_non_ad().to_string();
         let ts = now();
         let id = RequestUtils::message_id_at(Some(own), ts.into());
-        let message = waproto::codec::message_to_vec(&wa::Message {
-            conversation: Some(text.into()),
-            ..Default::default()
-        });
+        let message = waproto::codec::message_to_vec(message);
         database.transaction(|| -> Result<()> {
             let old = ts.saturating_sub(HISTORY_LIFETIME);
             for sql in [
@@ -1182,17 +1219,20 @@ impl Outbox {
                     Number(QUEUED),
                 ],
             )?;
-            run(
-                database,
-                c"INSERT INTO messages(chat, sender, id, ts, from_me, text) VALUES(?1, ?2, ?3, ?4, 1, ?5)",
-                &[
-                    Text(&chat),
-                    Text(&sender),
-                    Text(&id),
-                    Number(ts),
-                    Text(text),
-                ],
-            )?;
+            if let Some((text, reply)) = shown {
+                run(
+                    database,
+                    c"INSERT INTO messages(chat, sender, id, ts, from_me, text, reply, read) VALUES(?1, ?2, ?3, ?4, 1, ?5, ?6, 1)",
+                    &[
+                        Text(&chat),
+                        Text(&sender),
+                        Text(&id),
+                        Number(ts),
+                        Text(text),
+                        Text(reply),
+                    ],
+                )?;
+            }
             Ok(())
         })?;
         let mut output = Output::default();
@@ -1227,10 +1267,16 @@ impl Outbox {
             "iq" => self.answer(signal, device, node, &mut output)?,
             "ack" => self.accept(signal, device, node, &mut output)?,
             "receipt" => self.receipt(signal, device, node, &mut output)?,
-            "notification" => notice(signal.database(), device, node)?,
+            "notification" => {
+                notice(signal.database(), device, node)?;
+                if node.get_optional_child("privacy").is_some() {
+                    self.ask_privacy(&mut output);
+                }
+            }
             _ => return Ok(output),
         }
         self.drive(signal, device, &mut output)?;
+        self.tell_read(signal.database(), device, &mut output)?;
         Ok(output)
     }
 
@@ -1300,6 +1346,10 @@ impl Outbox {
         output: &mut Output,
     ) -> Result<()> {
         let id = attribute(node, "id");
+        if id.as_deref() == Some(PRIVACY_QUERY) {
+            self.learn_privacy(node);
+            return Ok(());
+        }
         let wait = self
             .wait
             .take_if(|wait| !matches!(wait.stage, Stage::Ack) && Some(&wait.key) == id.as_ref());
@@ -1422,6 +1472,9 @@ impl Outbox {
             })?;
         }
         if promote(database, &id, ACCEPTED)? {
+            if settle(database, &chat, &id, true, output)? {
+                return Ok(());
+            }
             output.events.push(Event::Progress {
                 chat,
                 id,
@@ -1458,6 +1511,17 @@ impl Outbox {
         }
         let person = node.attrs().optional_jid("participant");
         let person = person.as_ref().unwrap_or(&from);
+        if is_own(device, person) && matches!(kind.as_str(), "read" | "read-self") {
+            let chat = match from.is_group() {
+                true => Some(from.clone()),
+                false => node.attrs().optional_jid("recipient"),
+            };
+            if let Some(chat) = chat {
+                let chat = canonical(database, &chat)?;
+                actions::seen_elsewhere(database, &chat, &id, output)?;
+            }
+            return Ok(());
+        }
         for id in collect_simple_message_ids(node, &id, kind == "view") {
             self.reached(database, device, node, &kind, &from, person, &id, output)?;
         }
@@ -1506,6 +1570,9 @@ impl Outbox {
             if complete != Some(1) {
                 return Ok(());
             }
+        }
+        if actions::is_action(database, id)? {
+            return Ok(());
         }
         if promote(database, id, state)? {
             output.events.push(Event::Progress {
@@ -1597,6 +1664,9 @@ fn fail(database: &Database, id: &str, code: Option<u16>, output: &mut Output) -
         &[Text(id), Number(FAILED), Number(ACCEPTED)],
     )?;
     if let (true, Some(chat)) = (failed, chat) {
+        if settle(database, &chat, id, false, output)? {
+            return Ok(());
+        }
         output.events.push(Event::Progress {
             chat,
             id: id.into(),
@@ -1744,6 +1814,7 @@ mod tests {
         events: Vec<Event>,
         refused: Vec<Jid>,
         raw_id: u32,
+        hides_receipts: bool,
     }
 
     fn value(node: &Node, key: &str) -> Option<String> {
@@ -1784,6 +1855,7 @@ mod tests {
                 events: Vec::new(),
                 refused: Vec::new(),
                 raw_id: 1,
+                hides_receipts: false,
             }
         }
 
@@ -1836,6 +1908,11 @@ mod tests {
                         );
                     }
                     node("list", &[], found)
+                }
+                "privacy" => {
+                    let value = if self.hides_receipts { "none" } else { "all" };
+                    let attrs = [("name", "readreceipts"), ("value", value)];
+                    node("privacy", &[], vec![node("category", &attrs, vec![])])
                 }
                 "w:g2" => {
                     self.queries.push("group".into());
@@ -2007,7 +2084,7 @@ mod tests {
                 .into_iter()
                 .filter_map(|event| match event {
                     Event::Progress { progress, .. } => Some(progress),
-                    Event::Screen(_) => None,
+                    _ => None,
                 })
                 .collect()
         }
@@ -2462,6 +2539,299 @@ mod tests {
         assert_eq!(
             text_of(&world.deliver(&output.nodes[0], &chat)).text,
             "dois"
+        );
+    }
+
+    fn updates(events: &mut Vec<Event>) -> Vec<Update> {
+        std::mem::take(events)
+            .into_iter()
+            .filter_map(|event| match event {
+                Event::Screen(update) => Some(update),
+                _ => None,
+            })
+            .collect()
+    }
+
+    impl World {
+        fn act(
+            &mut self,
+            act: impl FnOnce(&mut Outbox, &SignalStore, &Device) -> Result<Output>,
+        ) -> Vec<Node> {
+            let output = act(&mut self.outbox, &self.me.signal, &self.me.device).unwrap();
+            self.events.extend(output.events);
+            self.settle(output.nodes)
+        }
+
+        fn sent(&mut self, chat: &Jid, text: &str) -> String {
+            let (id, sent) = self.send(chat, text);
+            for device in [0, 4] {
+                self.deliver(&sent[0], &alice().with_device(device));
+            }
+            self.ack(&id, &[]);
+            self.events.clear();
+            id
+        }
+
+        fn hear(&mut self, from: &Jid, participant: Option<&Jid>, id: &str) {
+            let person = participant.unwrap_or(from);
+            let key = resolve(self.me.signal.database(), from)
+                .unwrap()
+                .to_string();
+            let sender = resolve(self.me.signal.database(), person)
+                .unwrap()
+                .to_string();
+            run(
+                self.me.signal.database(),
+                c"INSERT INTO messages(chat, sender, id, ts, from_me, text, read) VALUES(?1, ?2, ?3, 9, 0, 'ola', 0)",
+                &[Text(&key), Text(&sender), Text(id)],
+            )
+            .unwrap();
+        }
+
+        fn connect(&mut self) -> Vec<Node> {
+            let output = self
+                .outbox
+                .connected(&self.me.signal, &self.me.device)
+                .unwrap();
+            self.settle(output.nodes)
+        }
+    }
+
+    #[test]
+    fn a_reply_quotes_the_message() {
+        for (chat, migrated) in [(alice(), false), (alice(), true), (group(), false)] {
+            let mut world = World::new();
+            world.me.device.lid_migrated = migrated;
+            let first = world.sent(&chat, "pergunta");
+            let (id, output) = world
+                .outbox
+                .reply(
+                    &world.me.signal,
+                    &world.me.device,
+                    &chat,
+                    &first,
+                    "resposta",
+                )
+                .unwrap();
+            let sent = world.settle(output.nodes);
+            let got = world.deliver(&sent[0], &alice());
+            assert_eq!(text_of(&got).text, "resposta");
+            assert_eq!(text_of(&got).reply, first);
+            assert_eq!(
+                world.count(c"SELECT count(*) FROM messages WHERE reply<>''"),
+                1
+            );
+            let bytes = stored_message(world.me.signal.database(), &id).unwrap();
+            let mut message = waproto::codec::message_decode(&bytes).unwrap();
+            let mode = chat.is_group().then_some(AddressingMode::Lid);
+            let device = &world.me.device;
+            let database = world.me.signal.database();
+            localize(&mut message, database, device, &chat, mode).unwrap();
+            let context = message.extended_text_message.as_option().unwrap();
+            let context = context.context_info.as_option().unwrap();
+            let lid = migrated || chat.is_group();
+            let own = if lid { Jid::lid(ME_LID) } else { Jid::pn(ME) };
+            assert_eq!(context.participant, Some(own.to_string()));
+            let quoted = context.quoted_message.as_option().unwrap();
+            assert_eq!(quoted.conversation.as_deref(), Some("pergunta"));
+        }
+    }
+
+    #[test]
+    fn an_edit_and_a_deletion_change_both_sides_once_accepted() {
+        for chat in [alice(), group()] {
+            let mut world = World::new();
+            let id = world.sent(&chat, "um");
+            let sent = world.act(|o, s, d| o.edit(s, d, &chat, &id, "dois"));
+            assert_eq!(value(&sent[0], "edit").as_deref(), Some("1"));
+            assert_ne!(value(&sent[0], "id").unwrap(), id);
+            assert!(updates(&mut world.events).is_empty());
+            let got = world.deliver(&sent[0], &alice());
+            assert!(
+                matches!(&got[..], [Update::Edited { id: target, text, .. }] if *target == id && text == "dois")
+            );
+            world.ack(&value(&sent[0], "id").unwrap(), &[]);
+            let shown = updates(&mut world.events);
+            assert!(
+                matches!(&shown[..], [Update::Edited { id: target, text, .. }] if *target == id && text == "dois")
+            );
+            assert_eq!(
+                world.count(c"SELECT count(*) FROM messages WHERE text='dois'"),
+                1
+            );
+            let sent = world.act(|o, s, d| o.delete(s, d, &chat, &id));
+            assert_eq!(value(&sent[0], "edit").as_deref(), Some("7"));
+            let got = world.deliver(&sent[0], &alice());
+            assert!(
+                matches!(&got[..], [Update::Revoked { id: target, from_me: false, .. }] if *target == id)
+            );
+            world.ack(&value(&sent[0], "id").unwrap(), &[]);
+            let shown = updates(&mut world.events);
+            assert!(
+                matches!(&shown[..], [Update::Revoked { id: target, from_me: true, .. }] if *target == id)
+            );
+            assert_eq!(world.count(c"SELECT count(*) FROM messages"), 0);
+        }
+    }
+
+    #[test]
+    fn a_reaction_is_seen_by_both_and_can_be_taken_back() {
+        for chat in [alice(), group()] {
+            let mut world = World::new();
+            let id = world.sent(&chat, "um");
+            for (emoji, mine, theirs) in [("👍", "👍:1", "👍:1"), ("", "", "")] {
+                let sent = world.act(|o, s, d| o.react(s, d, &chat, &id, emoji));
+                assert_eq!(value(&sent[0], "type").as_deref(), Some("reaction"));
+                let got = world.deliver(&sent[0], &alice());
+                assert!(
+                    matches!(&got[..], [Update::Reacted { counts, mine, .. }] if counts == theirs && mine.is_empty())
+                );
+                let stanza = value(&sent[0], "id").unwrap();
+                world.ack(&stanza, &[]);
+                let shown = updates(&mut world.events);
+                assert!(
+                    matches!(&shown[..], [Update::Reacted { counts, mine: own, .. }] if counts == mine && own == emoji)
+                );
+                let from = chat.to_string();
+                let attrs = [("id", stanza.as_str()), ("from", from.as_str())];
+                world.handle(&node("receipt", &attrs, vec![]));
+                assert!(world.progress().is_empty());
+            }
+        }
+    }
+
+    #[test]
+    fn a_refused_action_restores_what_was_there() {
+        let mut world = World::new();
+        let id = world.sent(&alice(), "um");
+        for action in [Action::Edit, Action::Delete, Action::React] {
+            let chat = alice();
+            let sent = world.act(|o, s, d| match action {
+                Action::Edit => o.edit(s, d, &chat, &id, "dois"),
+                Action::Delete => o.delete(s, d, &chat, &id),
+                Action::React => o.react(s, d, &chat, &id, "👍"),
+            });
+            world.ack(&value(&sent[0], "id").unwrap(), &[("error", "400")]);
+            let refused = world.events.pop().unwrap();
+            assert!(
+                matches!(refused, Event::Refused { id: target, action: found, .. } if target == id && found == action)
+            );
+            let shown = updates(&mut world.events);
+            assert_eq!(shown.len(), usize::from(action != Action::Delete));
+        }
+        assert_eq!(
+            world.count(c"SELECT count(*) FROM messages WHERE text='um'"),
+            1
+        );
+        let theirs = Jid::pn(BOB);
+        world.act(|o, s, d| o.edit(s, d, &theirs, &id, "x"));
+        assert!(matches!(world.events.pop(), Some(Event::Refused { .. })));
+    }
+
+    #[test]
+    fn reading_tells_the_sender_once() {
+        for hidden in [false, true] {
+            let mut world = World::new();
+            world.hides_receipts = hidden;
+            world.connect();
+            world.hear(&alice(), None, "A1");
+            world.hear(&alice(), None, "A2");
+            let sent = world.act(|o, s, d| o.read(s, d, &alice()));
+            assert_eq!(sent.len(), 1);
+            assert_eq!(value(&sent[0], "to").unwrap(), alice().to_string());
+            let kind = if hidden { "read-self" } else { "read" };
+            assert_eq!(value(&sent[0], "type").as_deref(), Some(kind));
+            assert_eq!(value(&sent[0], "id").as_deref(), Some("A1"));
+            assert_eq!(child(&sent[0], &["list"]).children().unwrap().len(), 1);
+            assert!(world.act(|o, s, d| o.read(s, d, &alice())).is_empty());
+            assert!(world.connect().is_empty());
+        }
+    }
+
+    #[test]
+    fn a_group_is_read_person_by_person() {
+        for (lid, alice_as) in [(1, Jid::lid(ALICE_LID)), (0, alice())] {
+            let mut world = World::new();
+            world.connect();
+            world.sent(&group(), "oi");
+            let database = world.me.signal.database().clone();
+            run(
+                &database,
+                c"INSERT INTO group_modes VALUES(?1, ?2)",
+                &[Text(GROUP), Number(lid)],
+            )
+            .unwrap();
+            world.hear(&group(), Some(&alice()), "A1");
+            world.hear(&group(), Some(&Jid::pn(BOB)), "B1");
+            let sent = world.act(|o, s, d| o.read(s, d, &group()));
+            assert_eq!(sent.len(), 2);
+            let people: Vec<_> = sent
+                .iter()
+                .map(|node| value(node, "participant").unwrap())
+                .collect();
+            assert!(people.contains(&alice_as.to_string()), "{people:?}");
+        }
+    }
+
+    #[test]
+    fn reading_offline_or_with_unknown_privacy_waits() {
+        let mut world = World::new();
+        world.outbox.disconnected();
+        world.hear(&alice(), None, "A1");
+        assert!(world.act(|o, s, d| o.read(s, d, &alice())).is_empty());
+        world.outbox = Outbox::new();
+        let output = world
+            .outbox
+            .connected(&world.me.signal, &world.me.device)
+            .unwrap();
+        assert_eq!(output.nodes.len(), 1);
+        let sent = world.settle(output.nodes);
+        assert_eq!(sent.len(), 1);
+        assert_eq!(
+            world.count(c"SELECT count(*) FROM messages WHERE read=1"),
+            1
+        );
+    }
+
+    #[test]
+    fn a_long_backlog_goes_out_in_pieces() {
+        let mut world = World::new();
+        world.connect();
+        for index in 0..1500 {
+            world.hear(&alice(), None, &format!("A{index:04}"));
+        }
+        let first = world.act(|o, s, d| o.read(s, d, &alice()));
+        assert_eq!(first.len(), RECEIPTS);
+        let rest = world.handle(&node(
+            "ack",
+            &[("class", "receipt"), ("id", "A0000")],
+            vec![],
+        ));
+        assert_eq!(rest.len(), 2);
+        assert_eq!(
+            world.count(c"SELECT count(*) FROM messages WHERE read=1"),
+            1500
+        );
+    }
+
+    const RECEIPTS: usize = 4;
+
+    #[test]
+    fn reading_on_the_phone_clears_it_here() {
+        let mut world = World::new();
+        world.hear(&alice(), None, "A1");
+        let (own, chat) = (Jid::pn(ME).to_string(), alice().to_string());
+        let attrs = [
+            ("id", "A1"),
+            ("from", own.as_str()),
+            ("recipient", chat.as_str()),
+            ("type", "read"),
+        ];
+        world.handle(&node("receipt", &attrs, vec![]));
+        assert_eq!(updates(&mut world.events), [Update::Seen { chat: alice() }]);
+        assert_eq!(
+            receive::unread(world.me.signal.database(), &alice()).unwrap(),
+            0
         );
     }
 }
