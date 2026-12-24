@@ -3405,8 +3405,10 @@ dependencies = [
 name = "zapzap-lite"
 version = "0.1.0"
 dependencies = [
+ "async-trait",
  "base64 0.22.1",
  "libsqlite3-sys",
+ "rand 0.10.2",
  "rustls",
  "serde_json",
  "wacore",

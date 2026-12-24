@@ -1,5 +1,7 @@
 mod idle;
 mod net;
+mod prekeys;
+mod signal_store;
 mod store;
 
 use base64::prelude::{Engine, BASE64_STANDARD};
@@ -7,6 +9,9 @@ use std::collections::VecDeque;
 use std::io::{self, Read, Write};
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
+use signal_store::{Database, SignalStore};
+use wacore::iq::prekeys::PreKeyUploadSpec;
+use wacore::iq::spec::IqSpec;
 use wacore::framing::{encode_frame, FrameDecoder};
 use wacore::handshake::{NoiseCipher, XxHandshakeState};
 use wacore::pair::{DeviceState, PairUtils};
@@ -135,9 +140,12 @@ impl Session {
     }
 
     fn send_node(&mut self, node: &Node) -> Result<(), Failure> {
-        let plain = wacore_binary::marshal::marshal(node)?;
+        self.send_plain(&wacore_binary::marshal::marshal(node)?)
+    }
+
+    fn send_plain(&mut self, plain: &[u8]) -> Result<(), Failure> {
         let (cipher, counter) = self.write.as_mut().ok_or("not connected")?;
-        let sealed = cipher.encrypt_with_counter(*counter, &plain)?;
+        let sealed = cipher.encrypt_with_counter(*counter, plain)?;
         *counter += 1;
         self.send_frame(&sealed, None)
     }
@@ -171,11 +179,26 @@ fn paired(session: &mut Session, store: &store::Store, device: &mut Device, iq: 
     if let Some(name) = success.get_optional_child("biz").and_then(|biz| biz.get_attr("name")) {
         device.push_name = name.as_str().into_owned();
     }
+    device.server_has_prekeys = false;
+    store.forget_signal()?;
     save(store, device)?;
     session.send_node(&PairUtils::build_pair_success_response(&id, signed, key_index))
 }
 
-fn serve(mut session: Session, store: &store::Store, device: &mut Device) -> Result<End, Failure> {
+const UPLOAD_ID: &str = "prekeys";
+
+fn upload_keys(session: &mut Session, signal: &SignalStore, device: &Device) -> Result<PreKeyUploadSpec, Failure> {
+    let spec = prekeys::prepare(signal, device, prekeys::BATCH)?;
+    let mut wire = Vec::new();
+    if !spec.encode_iq_direct(UPLOAD_ID, &mut wire)? {
+        return Err("cannot encode the key upload".into());
+    }
+    session.send_plain(&wire)?;
+    Ok(spec)
+}
+
+fn serve(mut session: Session, store: &store::Store, signal: &SignalStore, device: &mut Device) -> Result<End, Failure> {
+    let mut upload: Option<PreKeyUploadSpec> = None;
     let mut references: VecDeque<String> = VecDeque::new();
     let mut rotate: Option<Instant> = None;
     let mut first = true;
@@ -195,6 +218,18 @@ fn serve(mut session: Session, store: &store::Store, device: &mut Device) -> Res
         let node = wacore_binary::marshal::unmarshal_ref(&data)?;
         let attribute = |key: &str| node.get_attr(key).map(|v| v.as_str().into_owned());
         match node.tag.as_ref() {
+            "iq" if attribute("id").as_deref() == Some(UPLOAD_ID) => {
+                if let Some(spec) = upload.take() {
+                    if attribute("type").as_deref() == Some("result") {
+                        prekeys::confirm(signal, &spec)?;
+                        device.server_has_prekeys = true;
+                        save(store, device)?;
+                        eprintln!("keys uploaded");
+                    } else {
+                        eprintln!("the server refused the key upload");
+                    }
+                }
+            }
             "iq" => {
                 if let Some(pairing) = node.get_optional_child("pair-device") {
                     if let Some(ack) = PairUtils::build_ack_node_ref(&node) {
@@ -218,6 +253,9 @@ fn serve(mut session: Session, store: &store::Store, device: &mut Device) -> Res
                     save(store, device)?;
                 }
                 session.request("passive", "set", "active")?;
+                if !device.server_has_prekeys {
+                    upload = Some(upload_keys(&mut session, signal, device)?);
+                }
                 say(&["NOTICE", "Conectado. Este motor ainda não mostra mensagens."]);
             }
             "ib" => {
@@ -228,6 +266,10 @@ fn serve(mut session: Session, store: &store::Store, device: &mut Device) -> Res
                 }
             }
             tag @ ("receipt" | "notification" | "call") => {
+                if tag == "notification" && attribute("type").as_deref() == Some("encrypt") && node.get_optional_child("count").is_some() {
+                    device.server_has_prekeys = false;
+                    upload = Some(upload_keys(&mut session, signal, device)?);
+                }
                 if let (Some(id), Some(from)) = (attribute("id"), attribute("from")) {
                     let mut ack = NodeBuilder::new("ack").attr("class", tag.to_string()).attr("id", id).attr("to", from);
                     if let Some(participant) = attribute("participant") {
@@ -260,8 +302,10 @@ fn run() -> Result<(), Failure> {
     let directory = data_directory().ok_or("HOME is not set")?;
     std::fs::create_dir_all(&directory)?;
     std::fs::set_permissions(&directory, std::os::unix::fs::PermissionsExt::from_mode(0o700))?;
-    let store = store::Store::open(&directory.join("lite.db"))?;
+    let database = Database::open(&directory.join("lite.db"))?;
+    let store = store::Store::open(&database)?;
     let mut device = load_device(&store)?;
+    let signal = SignalStore::for_device(&database, &device);
     say(&["NOTICE", "Conectando ao WhatsApp..."]);
 
     if let Some((primary, secondary, tertiary)) = wacore::version::parse_sw_js(&net::latest_script()?) {
@@ -269,7 +313,7 @@ fn run() -> Result<(), Failure> {
     }
 
     loop {
-        match serve(Session::open(&device)?, &store, &mut device)? {
+        match serve(Session::open(&device)?, &store, &signal, &mut device)? {
             End::Reconnect => {}
             End::Unlinked => {
                 say(&["NOTICE", "Este aparelho foi desconectado da conta."]);
