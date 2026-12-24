@@ -10,6 +10,7 @@ mod older;
 mod pace;
 mod prekeys;
 mod presence;
+mod pulse;
 mod receive;
 mod send;
 mod signal_store;
@@ -38,7 +39,6 @@ use zapzap_core::link::{parse_command, say, Command};
 
 type Failure = Box<dyn std::error::Error>;
 
-const KEEPALIVE_MS: i32 = 25_000;
 const SERVER: &str = "s.whatsapp.net";
 
 fn random<const N: usize>() -> io::Result<[u8; N]> {
@@ -73,15 +73,14 @@ struct Session<'a> {
     idle: idle::Idle,
     input: &'a mut idle::Input,
     sent: u32,
-    written: Instant,
-    quiet: u32,
+    pulse: pulse::Pulse,
     others: [i32; 2],
 }
 
 impl<'a> Session<'a> {
     fn open(device: &Device, input: &'a mut idle::Input) -> Result<Self, Failure> {
         let socket = net::WebSocket::open(&BASE64_STANDARD.encode(random::<16>()?))?;
-        let mut session = Session { socket, frames: FrameDecoder::new(), write: None, read: None, idle: idle::Idle::new()?, input, sent: 0, written: Instant::now(), quiet: 0, others: [-1; 2] };
+        let mut session = Session { socket, frames: FrameDecoder::new(), write: None, read: None, idle: idle::Idle::new()?, input, sent: 0, pulse: pulse::Pulse::new(Instant::now()), others: [-1; 2] };
         let payload = waproto::codec::client_payload_to_vec(&device.get_client_payload());
         let mut handshake = XxHandshakeState::new(device.noise_key.clone(), payload, &WA_CONN_HEADER)?;
         let hello = handshake.build_client_hello()?;
@@ -102,8 +101,11 @@ impl<'a> Session<'a> {
             }
             while !self.socket.has_buffered()? {
                 let left = deadline.map(|at| at.saturating_duration_since(Instant::now()).as_millis() as i32 + 1);
-                let ping = (KEEPALIVE_MS - self.written.elapsed().as_millis().min(KEEPALIVE_MS as u128) as i32).max(1);
-                let wait = left.map_or(ping, |left| left.min(ping));
+                let beat = match self.pulse.beat(Instant::now()) {
+                    pulse::Beat::Wait(rest) => rest.as_millis() as i32 + 1,
+                    _ => 1,
+                };
+                let wait = left.map_or(beat, |left| left.min(beat));
                 if commands && self.input.has_line() {
                     return Ok(None);
                 }
@@ -114,12 +116,10 @@ impl<'a> Session<'a> {
                 if ready.socket {
                     break;
                 }
-                if self.written.elapsed() >= Duration::from_millis(KEEPALIVE_MS as u64) {
-                    self.quiet += 1;
-                    if self.quiet > 3 {
-                        return Err("the connection went silent".into());
-                    }
-                    self.keepalive()?;
+                match self.pulse.beat(Instant::now()) {
+                    pulse::Beat::Wait(_) => {}
+                    pulse::Beat::Ping => self.keepalive()?,
+                    pulse::Beat::Dead => return Err("the connection went silent".into()),
                 }
                 if ready.other {
                     return Ok(None);
@@ -131,7 +131,7 @@ impl<'a> Session<'a> {
                     return Ok(None);
                 }
             }
-            self.quiet = 0;
+            self.pulse.heard();
             match self.socket.receive()? {
                 (0 | 2, data) => self.frames.feed(&data),
                 (8, _) => return Err("the server closed the connection".into()),
@@ -150,8 +150,8 @@ impl<'a> Session<'a> {
     }
 
     fn keepalive(&mut self) -> Result<(), Failure> {
+        self.pulse.pinged(Instant::now());
         if self.write.is_none() {
-            self.written = Instant::now();
             return Ok(self.socket.send(9, &[], random()?)?);
         }
         self.request("w:p", "get", "ping")
@@ -169,7 +169,7 @@ impl<'a> Session<'a> {
     fn send_frame(&mut self, payload: &[u8], header: Option<&[u8]>) -> Result<(), Failure> {
         let frame = encode_frame(payload, header)?;
         self.socket.send(2, &frame, random()?)?;
-        self.written = Instant::now();
+        self.pulse.wrote(Instant::now());
         Ok(())
     }
 
