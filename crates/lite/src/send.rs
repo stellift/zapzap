@@ -45,6 +45,7 @@ use crate::receive::{self, changed, is_storage, lookup, now, phone_of, resolve};
 use crate::signal_store::{poll_ready, state_error, Database, SignalStore};
 
 mod actions;
+pub(crate) mod reach;
 
 pub use actions::Action;
 use actions::{localize, settle, wire_person};
@@ -127,7 +128,7 @@ struct Wait {
     until: Instant,
 }
 
-enum Stage {
+pub(crate) enum Stage {
     Lid(LidQuerySpec),
     Group(GroupQueryIq),
     Devices(DeviceListSpec),
@@ -1113,6 +1114,82 @@ fn read_bundle(
     )?)
 }
 
+impl Stage {
+    pub(crate) fn query(&self, key: &str) -> Option<Node> {
+        let query = match self {
+            Stage::Lid(spec) => spec.build_iq(),
+            Stage::Group(spec) => spec.build_iq(),
+            Stage::Devices(spec) => spec.build_iq(),
+            Stage::Keys(spec) => spec.build_iq(),
+            Stage::Ack => return None,
+        };
+        Some(RequestUtils::new(String::new()).build_iq_node(query, Some(key.into())))
+    }
+
+    pub(crate) fn learn(
+        self,
+        signal: &SignalStore,
+        device: &Device,
+        node: &NodeRef<'_>,
+        events: &mut Vec<Event>,
+    ) -> Result<()> {
+        let database = signal.database();
+        let good = attribute(node, "type").as_deref() == Some("result");
+        match self {
+            Stage::Lid(spec) => {
+                let answer = good.then(|| spec.parse_response(node).ok()).flatten();
+                for mapping in answer.into_iter().flat_map(|answer| answer.lid_mappings) {
+                    let mut updates = Vec::new();
+                    receive::learn(
+                        database,
+                        &Jid::lid(mapping.lid),
+                        &Jid::pn(mapping.phone_number),
+                        &mut updates,
+                    )?;
+                    events.extend(updates.into_iter().map(Event::Screen));
+                }
+            }
+            Stage::Group(spec) => {
+                let answer = good.then(|| spec.parse_response(node).ok()).flatten();
+                if let Some(GroupInfoOutcome::Full(answer)) = answer {
+                    let updates = save_group(database, device, &spec.group_jid, *answer)?;
+                    events.extend(updates.into_iter().map(Event::Screen));
+                }
+            }
+            Stage::Devices(spec) => {
+                let answer = good.then(|| spec.parse_response(node).ok()).flatten();
+                if let Some(answer) = answer {
+                    save_devices(database, answer.device_lists)?;
+                }
+            }
+            Stage::Keys(spec) => {
+                let answer = good.then(|| spec.parse_response(node).ok()).flatten();
+                let gone: Vec<Jid> = match answer {
+                    Some(answer) => {
+                        for (jid, bundle) in &answer.bundles {
+                            if spec.jids.contains(jid) {
+                                install(signal, jid, bundle)?;
+                            }
+                        }
+                        let gone = answer.rejected.into_iter();
+                        gone.filter(|device| device.code == UNREGISTERED)
+                            .map(|device| device.jid)
+                            .collect()
+                    }
+                    None if error_code(node) == Some(UNREGISTERED) => spec.jids,
+                    None => Vec::new(),
+                };
+                for device in gone {
+                    let person = canonical(database, &device)?;
+                    forget_devices(database, &person)?;
+                }
+            }
+            Stage::Ack => {}
+        }
+        Ok(())
+    }
+}
+
 impl Outbox {
     pub fn new() -> Self {
         Self {
@@ -1289,15 +1366,9 @@ impl Outbox {
                 Ok(Next::Ask(stage)) => {
                     self.queries += 1;
                     let key = format!("s{}", self.queries);
-                    let query = match &stage {
-                        Stage::Lid(spec) => spec.build_iq(),
-                        Stage::Group(spec) => spec.build_iq(),
-                        Stage::Devices(spec) => spec.build_iq(),
-                        Stage::Keys(spec) => spec.build_iq(),
-                        Stage::Ack => break,
+                    let Some(node) = stage.query(&key) else {
+                        break;
                     };
-                    let node =
-                        RequestUtils::new(String::new()).build_iq_node(query, Some(key.clone()));
                     output.nodes.push(node);
                     self.wait = Some(Wait {
                         key,
@@ -1356,60 +1427,7 @@ impl Outbox {
         let Some(wait) = wait else {
             return Ok(());
         };
-        let database = signal.database();
-        let good = attribute(node, "type").as_deref() == Some("result");
-        match wait.stage {
-            Stage::Lid(spec) => {
-                let answer = good.then(|| spec.parse_response(node).ok()).flatten();
-                for mapping in answer.into_iter().flat_map(|answer| answer.lid_mappings) {
-                    let mut updates = Vec::new();
-                    receive::learn(
-                        database,
-                        &Jid::lid(mapping.lid),
-                        &Jid::pn(mapping.phone_number),
-                        &mut updates,
-                    )?;
-                    output.events.extend(updates.into_iter().map(Event::Screen));
-                }
-            }
-            Stage::Group(spec) => {
-                let answer = good.then(|| spec.parse_response(node).ok()).flatten();
-                if let Some(GroupInfoOutcome::Full(answer)) = answer {
-                    let updates = save_group(database, device, &spec.group_jid, *answer)?;
-                    output.events.extend(updates.into_iter().map(Event::Screen));
-                }
-            }
-            Stage::Devices(spec) => {
-                let answer = good.then(|| spec.parse_response(node).ok()).flatten();
-                if let Some(answer) = answer {
-                    save_devices(database, answer.device_lists)?;
-                }
-            }
-            Stage::Keys(spec) => {
-                let answer = good.then(|| spec.parse_response(node).ok()).flatten();
-                let gone: Vec<Jid> = match answer {
-                    Some(answer) => {
-                        for (jid, bundle) in &answer.bundles {
-                            if spec.jids.contains(jid) {
-                                install(signal, jid, bundle)?;
-                            }
-                        }
-                        let gone = answer.rejected.into_iter();
-                        gone.filter(|device| device.code == UNREGISTERED)
-                            .map(|device| device.jid)
-                            .collect()
-                    }
-                    None if error_code(node) == Some(UNREGISTERED) => spec.jids,
-                    None => Vec::new(),
-                };
-                for device in gone {
-                    let person = canonical(database, &device)?;
-                    forget_devices(database, &person)?;
-                }
-            }
-            Stage::Ack => {}
-        }
-        Ok(())
+        wait.stage.learn(signal, device, node, &mut output.events)
     }
 
     fn accept(
@@ -1724,7 +1742,7 @@ fn notice(database: &Database, device: &Device, node: &NodeRef<'_>) -> Result<()
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::prekeys;
     use crate::receive::{Incoming, Update};
@@ -1736,17 +1754,17 @@ mod tests {
 
     static NEXT: AtomicU32 = AtomicU32::new(0);
     const GROUP: &str = "120363000000000001@g.us";
-    const ME: &str = "5511900000001";
-    const ME_LID: &str = "100000000000001";
-    const ALICE: &str = "5511900000002";
-    const ALICE_LID: &str = "200000000000002";
+    pub(crate) const ME: &str = "5511900000001";
+    pub(crate) const ME_LID: &str = "100000000000001";
+    pub(crate) const ALICE: &str = "5511900000002";
+    pub(crate) const ALICE_LID: &str = "200000000000002";
     const BOB: &str = "5511900000003";
     const BOB_LID: &str = "300000000000003";
 
-    struct Side {
-        path: std::path::PathBuf,
-        device: Device,
-        signal: SignalStore,
+    pub(crate) struct Side {
+        pub(crate) path: std::path::PathBuf,
+        pub(crate) device: Device,
+        pub(crate) signal: SignalStore,
         next_key: u32,
     }
 
@@ -1758,7 +1776,7 @@ mod tests {
     }
 
     impl Side {
-        fn new(pn: &str, lid: &str, id: u16) -> Self {
+        pub(crate) fn new(pn: &str, lid: &str, id: u16) -> Self {
             let path = std::env::temp_dir().join(format!(
                 "send-{}-{}.db",
                 std::process::id(),
@@ -1804,11 +1822,11 @@ mod tests {
         }
     }
 
-    struct World {
-        me: Side,
+    pub(crate) struct World {
+        pub(crate) me: Side,
         outbox: Outbox,
-        others: Vec<Side>,
-        lids: bool,
+        pub(crate) others: Vec<Side>,
+        pub(crate) lids: bool,
         members: Vec<(&'static str, &'static str)>,
         lid_group: bool,
         queries: Vec<String>,
@@ -1818,16 +1836,20 @@ mod tests {
         hides_receipts: bool,
     }
 
-    fn value(node: &Node, key: &str) -> Option<String> {
+    pub(crate) fn value(node: &Node, key: &str) -> Option<String> {
         node.attrs.get(key).map(|value| value.to_string())
     }
 
-    fn child<'a>(node: &'a Node, path: &[&str]) -> &'a Node {
+    pub(crate) fn child<'a>(node: &'a Node, path: &[&str]) -> &'a Node {
         path.iter()
             .fold(node, |node, tag| node.get_optional_child(tag).unwrap())
     }
 
-    fn node(tag: &'static str, attrs: &[(&'static str, &str)], children: Vec<Node>) -> Node {
+    pub(crate) fn node(
+        tag: &'static str,
+        attrs: &[(&'static str, &str)],
+        children: Vec<Node>,
+    ) -> Node {
         let mut builder = NodeBuilder::new(tag);
         for (key, value) in attrs {
             builder = builder.attr(*key, *value);
@@ -1836,7 +1858,7 @@ mod tests {
     }
 
     impl World {
-        fn new() -> Self {
+        pub(crate) fn new() -> Self {
             let me = Side::new(ME, ME_LID, 7);
             let mut outbox = Outbox::new();
             outbox.connected(&me.signal, &me.device).unwrap();
@@ -1869,7 +1891,7 @@ mod tests {
             })
         }
 
-        fn answer(&mut self, query: &Node) -> Node {
+        pub(crate) fn answer(&mut self, query: &Node) -> Node {
             let id = value(query, "id").unwrap();
             let kind = value(query, "xmlns").unwrap();
             let content = match kind.as_str() {

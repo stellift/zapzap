@@ -1,3 +1,4 @@
+mod calls;
 mod history;
 mod idle;
 mod media;
@@ -25,7 +26,7 @@ use wacore::pair::{DeviceState, PairUtils};
 use wacore::store::Device;
 use wacore_binary::builder::NodeBuilder;
 use wacore_binary::consts::WA_CONN_HEADER;
-use wacore_binary::{Node, NodeRef};
+use wacore_binary::{Jid, Node, NodeRef};
 use zapzap_core::link::{parse_command, say, Command};
 
 type Failure = Box<dyn std::error::Error>;
@@ -69,13 +70,13 @@ struct Session<'a> {
     sent: u32,
     written: Instant,
     quiet: u32,
-    other: i32,
+    others: [i32; 2],
 }
 
 impl<'a> Session<'a> {
     fn open(device: &Device, input: &'a mut idle::Input) -> Result<Self, Failure> {
         let socket = net::WebSocket::open(&BASE64_STANDARD.encode(random::<16>()?))?;
-        let mut session = Session { socket, frames: FrameDecoder::new(), write: None, read: None, idle: idle::Idle::new()?, input, sent: 0, written: Instant::now(), quiet: 0, other: -1 };
+        let mut session = Session { socket, frames: FrameDecoder::new(), write: None, read: None, idle: idle::Idle::new()?, input, sent: 0, written: Instant::now(), quiet: 0, others: [-1; 2] };
         let payload = waproto::codec::client_payload_to_vec(&device.get_client_payload());
         let mut handshake = XxHandshakeState::new(device.noise_key.clone(), payload, &WA_CONN_HEADER)?;
         let hello = handshake.build_client_hello()?;
@@ -101,7 +102,7 @@ impl<'a> Session<'a> {
                 if commands && self.input.has_line() {
                     return Ok(None);
                 }
-                let ready = self.idle.wait(self.socket.descriptor(), self.other, wait);
+                let ready = self.idle.wait(self.socket.descriptor(), self.others, wait);
                 if ready.input {
                     self.input.fill();
                 }
@@ -307,17 +308,19 @@ fn command(signal: &SignalStore, device: &Device, screen: &mut ui::Screen, outbo
     }
 }
 
-fn pause(input: &mut idle::Input, idle: &idle::Idle, time: Duration, mut handle: impl FnMut(&str)) {
+fn pause(input: &mut idle::Input, idle: &idle::Idle, time: Duration, mut handle: impl FnMut(Option<&str>) -> (i32, Option<Instant>)) {
     let until = Instant::now() + time;
     loop {
         while let Some(line) = input.line() {
-            handle(&line);
+            handle(Some(&line));
         }
-        let left = until.saturating_duration_since(Instant::now());
-        if left.is_zero() {
+        let (descriptor, deadline) = handle(None);
+        let now = Instant::now();
+        if now >= until {
             return;
         }
-        if idle.wait(-1, -1, left.as_millis() as i32 + 1).input {
+        let left = deadline.map_or(until, |at| at.min(until)).saturating_duration_since(now);
+        if idle.wait(-1, [-1, descriptor], left.as_millis() as i32 + 1).input {
             input.fill();
         }
     }
@@ -343,6 +346,47 @@ fn synced(session: &mut Session<'_>, store: &store::Store, screen: &mut ui::Scre
     Ok(())
 }
 
+fn ring(session: Option<&mut Session<'_>>, screen: &mut ui::Screen, output: calls::Output) -> Result<(), Failure> {
+    if let Some(session) = session {
+        for node in &output.nodes {
+            session.send_node(node)?;
+        }
+    }
+    for line in &output.lines {
+        say(&line.iter().map(String::as_str).collect::<Vec<_>>());
+    }
+    for update in output.updates {
+        screen.apply(update)?;
+    }
+    Ok(())
+}
+
+fn call_command(signal: &SignalStore, device: &Device, screen: &ui::Screen, calls: &mut calls::Calls, line: &str) -> Option<calls::Output> {
+    let dial = |calls: &mut calls::Calls, found: Result<Option<(Jid, String)>, SignalProtocolError>| match found {
+        Ok(Some((jid, name))) => calls.dial(signal, device, &jid, &name),
+        Ok(None) => {
+            let failed = ["CALLSTATE", "failed", "Não foi possível ligar", "Não encontramos esse contato no WhatsApp."];
+            Ok(calls::Output { lines: vec![failed.map(String::from).into()], ..Default::default() })
+        }
+        Err(error) => Err(error),
+    };
+    let result = match parse_command(line)? {
+        Command::Dial { name } => dial(calls, screen.contact_named(&name)),
+        Command::DialChat { chat } => dial(calls, screen.contact_at(chat)),
+        Command::Answer => calls.answer(signal, device),
+        Command::Hangup => Ok(calls.hangup()),
+        Command::CallMute { muted } => {
+            calls.mute(muted);
+            Ok(Default::default())
+        }
+        _ => return None,
+    };
+    Some(result.unwrap_or_else(|error| {
+        eprintln!("cannot do that: {error}");
+        Default::default()
+    }))
+}
+
 const UPLOAD_ID: &str = "prekeys";
 
 fn upload_keys(session: &mut Session<'_>, signal: &SignalStore, device: &Device) -> Result<PreKeyUploadSpec, Failure> {
@@ -355,13 +399,17 @@ fn upload_keys(session: &mut Session<'_>, signal: &SignalStore, device: &Device)
     Ok(spec)
 }
 
-fn serve(mut session: Session<'_>, store: &store::Store, signal: &SignalStore, screen: &mut ui::Screen, outbox: &mut send::Outbox, device: &mut Device, delay: &mut Duration, history: &mut history::History) -> Result<End, Failure> {
+fn serve(mut session: Session<'_>, store: &store::Store, signal: &SignalStore, screen: &mut ui::Screen, outbox: &mut send::Outbox, device: &mut Device, delay: &mut Duration, history: &mut history::History, calls: &mut calls::Calls) -> Result<End, Failure> {
     let mut upload: Option<PreKeyUploadSpec> = None;
     let mut references: VecDeque<String> = VecDeque::new();
     let mut rotate: Option<Instant> = None;
     let mut first = true;
     loop {
         while let Some(line) = session.input.line() {
+            if let Some(output) = call_command(signal, device, screen, calls, &line) {
+                ring(Some(&mut session), screen, output)?;
+                continue;
+            }
             let output = command(signal, device, screen, outbox, &line);
             deliver(&mut session, screen, output)?;
         }
@@ -371,8 +419,10 @@ fn serve(mut session: Session<'_>, store: &store::Store, signal: &SignalStore, s
         }
         let output = history.step(signal, device)?;
         synced(&mut session, store, screen, device, output)?;
-        session.other = history.descriptor().unwrap_or(-1);
-        let deadline = [rotate, outbox.deadline(), history.deadline()].into_iter().flatten().min();
+        let output = calls.step();
+        ring(Some(&mut session), screen, output)?;
+        session.others = [history.descriptor().unwrap_or(-1), calls.descriptor().unwrap_or(-1)];
+        let deadline = [rotate, outbox.deadline(), history.deadline(), calls.deadline()].into_iter().flatten().min();
         let Some(data) = session.next_node(deadline)? else {
             if rotate.is_none_or(|at| Instant::now() < at) {
                 continue;
@@ -445,6 +495,8 @@ fn serve(mut session: Session<'_>, store: &store::Store, signal: &SignalStore, s
                 if device.pn.is_some() {
                     history.connected();
                 }
+                let output = calls.connected();
+                ring(Some(&mut session), screen, output)?;
             }
             "message" => match receive::receive(signal, device, &node) {
                 Ok(received) => {
@@ -499,6 +551,10 @@ fn serve(mut session: Session<'_>, store: &store::Store, signal: &SignalStore, s
             }
             _ => {}
         }
+        if matches!(node.tag.as_ref(), "iq" | "ack" | "call") {
+            let output = calls.handle(signal, device, &node)?;
+            ring(Some(&mut session), screen, output)?;
+        }
         if matches!(node.tag.as_ref(), "message" | "iq" | "notification") {
             let output = history.handle(signal, &node)?;
             synced(&mut session, store, screen, device, output)?;
@@ -520,6 +576,7 @@ fn run() -> Result<(), Failure> {
     let mut screen = ui::Screen::new(&database)?;
     let mut outbox = send::Outbox::new();
     let mut history = history::History::new(directory.clone(), net::open_media);
+    let mut calls = calls::Calls::new(calls::program());
     if device.pn.is_some() {
         screen.load()?;
     } else {
@@ -540,14 +597,18 @@ fn run() -> Result<(), Failure> {
                 versioned = true;
             }
             let session = Session::open(&device, &mut input)?;
-            serve(session, &store, &signal, &mut screen, &mut outbox, &mut device, &mut delay, &mut history)
+            serve(session, &store, &signal, &mut screen, &mut outbox, &mut device, &mut delay, &mut history, &mut calls)
         })();
         outbox.disconnected();
         history.disconnected();
+        let output = calls.disconnected();
+        ring(None, &mut screen, output)?;
         match attempt {
             Ok(End::Reconnect) => {}
             Ok(End::Unlinked) => {
                 history.forget();
+                let output = calls.forget();
+                ring(None, &mut screen, output)?;
                 store.forget_signal()?;
                 save(&store, &Device::new())?;
                 say(&["NOTICE", "Este aparelho foi desconectado da conta."]);
@@ -562,7 +623,25 @@ fn run() -> Result<(), Failure> {
             }
         }
         pause(&mut input, &idle, delay, |line| {
-            command(&signal, &device, &mut screen, &mut outbox, line);
+            match line {
+                Some(line) => match call_command(&signal, &device, &screen, &mut calls, line) {
+                    Some(output) => {
+                        if let Err(error) = ring(None, &mut screen, output) {
+                            eprintln!("{error}");
+                        }
+                    }
+                    None => {
+                        command(&signal, &device, &mut screen, &mut outbox, line);
+                    }
+                },
+                None => {
+                    let output = calls.step();
+                    if let Err(error) = ring(None, &mut screen, output) {
+                        eprintln!("{error}");
+                    }
+                }
+            }
+            (calls.descriptor().unwrap_or(-1), calls.deadline())
         });
         delay = (delay * 2).min(LONGEST_DELAY);
     }

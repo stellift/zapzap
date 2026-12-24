@@ -9,3 +9,4 @@ pub mod demo;
 pub mod link;
 pub mod reactions;
 pub mod trim;
+pub mod voice;

@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/ui", "crates/core", "crates/engine", "crates/lite", "crates/qr", "tools/bakefont", "tools/bakeemoji", "tools/fonttest", "tools/bakeicons"]
+members = ["crates/ui", "crates/core", "crates/engine", "crates/lite", "crates/call", "crates/qr", "tools/bakefont", "tools/bakeemoji", "tools/fonttest", "tools/bakeicons"]
 
 [profile.release]
 opt-level = "s"

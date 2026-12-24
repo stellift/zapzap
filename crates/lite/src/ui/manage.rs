@@ -64,14 +64,7 @@ impl Screen {
     }
 
     pub fn open_chat(&mut self, name: &str, own: Option<&Jid>) -> Result<()> {
-        let number = name.len() >= 8 && name.bytes().all(|byte| byte.is_ascii_digit());
-        let jid = if name.is_empty() {
-            own.map(Jid::to_non_ad)
-        } else if number {
-            Some(Jid::pn(name))
-        } else {
-            self.book()?.id_of(name).and_then(|id| id.parse().ok())
-        };
+        let jid = if name.is_empty() { own.map(Jid::to_non_ad) } else { self.find(name)? };
         let Some(jid) = jid else {
             say(&["STATUS", "Não foi possível abrir a conversa."]);
             return Ok(());
@@ -91,6 +84,22 @@ impl Screen {
         }
         say(&["SHOWCHAT", &index.to_string()]);
         Ok(())
+    }
+
+    fn find(&self, name: &str) -> Result<Option<Jid>> {
+        if name.len() >= 8 && name.bytes().all(|byte| byte.is_ascii_digit()) {
+            return Ok(Some(Jid::pn(name)));
+        }
+        Ok(self.book()?.id_of(name).and_then(|id| id.parse().ok()))
+    }
+
+    pub fn contact_named(&self, name: &str) -> Result<Option<(Jid, String)>> {
+        Ok(self.find(name)?.map(|jid| (jid, name.to_string())))
+    }
+
+    pub fn contact_at(&self, chat: usize) -> Result<Option<(Jid, String)>> {
+        let Some(jid) = self.chats.get(chat) else { return Ok(None) };
+        Ok(Some((jid.clone(), self.name_of(jid)?)))
     }
 
     pub(super) fn restore(&mut self, index: usize) -> Result<()> {

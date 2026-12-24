@@ -43,18 +43,18 @@ impl Idle {
         Ok(Idle { ranges })
     }
 
-    pub fn wait(&self, fd: i32, other: i32, timeout_ms: i32) -> Ready {
-        let mut fds = [PollFd { fd, events: POLLIN, revents: 0 }, PollFd { fd: 0, events: POLLIN, revents: 0 }, PollFd { fd: other, events: POLLIN, revents: 0 }];
-        if unsafe { poll(fds.as_mut_ptr(), 3, timeout_ms.min(100)) } == 0 && timeout_ms > 100 {
+    pub fn wait(&self, fd: i32, others: [i32; 2], timeout_ms: i32) -> Ready {
+        let mut fds = [PollFd { fd, events: POLLIN, revents: 0 }, PollFd { fd: 0, events: POLLIN, revents: 0 }, PollFd { fd: others[0], events: POLLIN, revents: 0 }, PollFd { fd: others[1], events: POLLIN, revents: 0 }];
+        if unsafe { poll(fds.as_mut_ptr(), 4, timeout_ms.min(100)) } == 0 && timeout_ms > 100 {
             sleep(&self.ranges, &mut fds, timeout_ms);
         }
-        Ready { socket: fds[0].revents != 0, input: fds[1].revents != 0, other: fds[2].revents != 0 }
+        Ready { socket: fds[0].revents != 0, input: fds[1].revents != 0, other: fds[2].revents != 0 || fds[3].revents != 0 }
     }
 }
 
 #[cfg(target_arch = "x86_64")]
 #[inline(never)]
-fn sleep(ranges: &[(usize, usize); 4], fds: &mut [PollFd; 3], timeout_ms: i32) {
+fn sleep(ranges: &[(usize, usize); 4], fds: &mut [PollFd; 4], timeout_ms: i32) {
     const MADVISE: usize = 28;
     const POLL: usize = 7;
     let call = |number: usize, first: usize, second: usize, third: usize| unsafe {
@@ -67,11 +67,11 @@ fn sleep(ranges: &[(usize, usize); 4], fds: &mut [PollFd; 3], timeout_ms: i32) {
 }
 
 #[cfg(not(target_arch = "x86_64"))]
-fn sleep(ranges: &[(usize, usize); 4], fds: &mut [PollFd; 3], timeout_ms: i32) {
+fn sleep(ranges: &[(usize, usize); 4], fds: &mut [PollFd; 4], timeout_ms: i32) {
     for &(start, end) in ranges.iter().filter(|range| range.1 > range.0) {
         unsafe { madvise(start as *mut c_void, end - start, MADV_DONTNEED) };
     }
-    unsafe { poll(fds.as_mut_ptr(), 3, timeout_ms) };
+    unsafe { poll(fds.as_mut_ptr(), 4, timeout_ms) };
 }
 
 pub struct Ready {
