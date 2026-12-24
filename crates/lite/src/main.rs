@@ -11,6 +11,7 @@ mod presence;
 mod receive;
 mod send;
 mod signal_store;
+mod stanza;
 mod store;
 mod ui;
 
@@ -585,10 +586,8 @@ fn serve(mut session: Session<'_>, store: &store::Store, signal: &SignalStore, s
                     rotate = None;
                     references.clear();
                     paired(&mut session, store, device, &node, success)?;
-                } else if attribute("xmlns").as_deref() == Some("urn:xmpp:ping") {
-                    if let Some(pong) = PairUtils::build_ack_node_ref(&node) {
-                        session.send_node(&pong)?;
-                    }
+                } else if let Some(pong) = stanza::pong(&node) {
+                    session.send_node(&pong)?;
                 }
             }
             "success" => {
@@ -621,7 +620,7 @@ fn serve(mut session: Session<'_>, store: &store::Store, signal: &SignalStore, s
                 let output = calls.connected();
                 ring(Some(&mut session), screen, output)?;
             }
-            "message" => match receive::receive(signal, device, &node) {
+            _ if stanza::is_message(&node) => match receive::receive(signal, device, &node) {
                 Ok(received) => {
                     for answer in &received.nodes {
                         session.send_node(answer)?;
@@ -644,21 +643,9 @@ fn serve(mut session: Session<'_>, store: &store::Store, signal: &SignalStore, s
                     session.send_node(&NodeBuilder::new("ib").children([batch]).build())?;
                 }
             }
-            tag @ ("receipt" | "notification" | "call") => {
-                if tag == "notification" && attribute("type").as_deref() == Some("encrypt") && node.get_optional_child("count").is_some() {
-                    device.server_has_prekeys = false;
-                    upload = Some(upload_keys(&mut session, signal, device)?);
-                }
-                if let (Some(id), Some(from)) = (attribute("id"), attribute("from")) {
-                    let mut ack = NodeBuilder::new("ack").attr("class", tag.to_string()).attr("id", id).attr("to", from);
-                    if let Some(participant) = attribute("participant") {
-                        ack = ack.attr("participant", participant);
-                    }
-                    if let Some(kind) = attribute("type") {
-                        ack = ack.attr("type", kind);
-                    }
-                    session.send_node(&ack.build())?;
-                }
+            "notification" if attribute("type").as_deref() == Some("encrypt") && node.get_optional_child("count").is_some() => {
+                device.server_has_prekeys = false;
+                upload = Some(upload_keys(&mut session, signal, device)?);
             }
             "stream:error" => {
                 return match attribute("code").as_deref() {
@@ -673,6 +660,9 @@ fn serve(mut session: Session<'_>, store: &store::Store, signal: &SignalStore, s
                 }
             }
             _ => {}
+        }
+        if let Some(answer) = stanza::answer(&node, device.pn.as_ref()) {
+            session.send_node(&answer)?;
         }
         if matches!(node.tag.as_ref(), "iq" | "ack" | "call") {
             let output = calls.handle(signal, device, &node)?;

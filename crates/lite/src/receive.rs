@@ -241,7 +241,7 @@ pub fn receive(signal: &SignalStore, device: &Device, node: &NodeRef<'_>) -> Res
         }
     };
     if info.source.chat.is_newsletter() {
-        received.nodes.push(ack(&info, own));
+        received.nodes.push(ack(node, &info, own));
         return Ok(received);
     }
     let database = signal.database();
@@ -268,7 +268,7 @@ pub fn receive(signal: &SignalStore, device: &Device, node: &NodeRef<'_>) -> Res
         if node.get_optional_child("unavailable").is_some() {
             envelope.placeholder(ONLY_ON_PHONE, &mut received.updates)?;
         }
-        received.nodes.push(ack(&info, own));
+        received.nodes.push(ack(node, &info, own));
         return Ok(received);
     }
     let mut hidden = false;
@@ -309,7 +309,7 @@ pub fn receive(signal: &SignalStore, device: &Device, node: &NodeRef<'_>) -> Res
     }
     if !known {
         envelope.placeholder(UNSUPPORTED, &mut received.updates)?;
-        received.nodes.push(ack(&info, own));
+        received.nodes.push(ack(node, &info, own));
         return Ok(received);
     }
 
@@ -321,20 +321,20 @@ pub fn receive(signal: &SignalStore, device: &Device, node: &NodeRef<'_>) -> Res
         None => {
             envelope.forget_retries()?;
             if info.source.is_bot_authored_non_bot_chat() || !wants_receipt(&info) {
-                received.nodes.push(ack(&info, own));
+                received.nodes.push(ack(node, &info, own));
             } else {
                 received.nodes.push(receipt(&info));
                 if status {
-                    received.nodes.push(ack(&info, own));
+                    received.nodes.push(ack(node, &info, own));
                 }
             }
         }
-        Some(_) if status => received.nodes.push(ack(&info, own)),
+        Some(_) if status => received.nodes.push(ack(node, &info, own)),
         Some(Step::Nack(reason)) => {
             if !hidden {
                 envelope.placeholder(UNREADABLE, &mut received.updates)?;
             }
-            received.nodes.push(nack(&info, own, *reason));
+            received.nodes.push(nack(node, &info, own, *reason));
         }
         Some(Step::Retry(reason)) => {
             if info.source.is_self_fanout() && !info.source.is_bot_authored_non_bot_chat() {
@@ -353,7 +353,7 @@ pub fn receive(signal: &SignalStore, device: &Device, node: &NodeRef<'_>) -> Res
                 _ if !hidden => envelope.placeholder(UNREADABLE, &mut received.updates)?,
                 _ => {}
             }
-            received.nodes.push(ack(&info, own));
+            received.nodes.push(ack(node, &info, own));
         }
         Some(_) => {}
     }
@@ -1013,9 +1013,9 @@ fn receipt(info: &MessageInfo) -> Node {
     builder.build()
 }
 
-fn ack(info: &MessageInfo, own: &Jid) -> Node {
+fn ack(node: &NodeRef<'_>, info: &MessageInfo, own: &Jid) -> Node {
     let mut builder = NodeBuilder::new("ack")
-        .attr("class", "message")
+        .attr("class", node.tag.to_string())
         .attr("id", &info.id)
         .attr("to", origin(info))
         .attr("from", own);
@@ -1028,9 +1028,9 @@ fn ack(info: &MessageInfo, own: &Jid) -> Node {
     builder.build()
 }
 
-fn nack(info: &MessageInfo, own: &Jid, reason: NackReason) -> Node {
+fn nack(node: &NodeRef<'_>, info: &MessageInfo, own: &Jid, reason: NackReason) -> Node {
     let mut builder = NodeBuilder::new("ack")
-        .attr("class", "message")
+        .attr("class", node.tag.to_string())
         .attr("id", &info.id)
         .attr("from", own)
         .attr("to", &info.source.chat)
@@ -1044,7 +1044,7 @@ fn nack(info: &MessageInfo, own: &Jid, reason: NackReason) -> Node {
 fn reject(node: &NodeRef<'_>, own: &Jid) -> Option<Node> {
     let id = attribute(node, "id").filter(|id| !id.is_empty())?;
     let mut builder = NodeBuilder::new("ack")
-        .attr("class", "message")
+        .attr("class", node.tag.to_string())
         .attr("id", id.as_ref())
         .attr("from", own)
         .attr("to", attribute(node, "from")?.as_ref())
@@ -1817,6 +1817,19 @@ mod tests {
         );
         assert_eq!(received.nodes[1].tag, "ack");
         assert_eq!(me.number(c"SELECT count(*) FROM messages"), 0);
+        let mut update = stanza(
+            &jid("status@broadcast"),
+            "S2",
+            &extra,
+            vec![other.say(&me, "oi")],
+        );
+        update.tag = "status".into();
+        let received = me.get(&update);
+        assert!(received.updates.is_empty());
+        assert_eq!(
+            value(&received.nodes[1], "class").as_deref(),
+            Some("status")
+        );
         assert!(
             poll_ready(me.signal.has_session(&alice().to_protocol_address()))
                 .unwrap()
