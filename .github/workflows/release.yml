@@ -36,3 +36,5 @@ jobs:
         with:
           files: release/*
           generate_release_notes: true
+          # A tag with a suffix, such as v0.1.0-beta, is a pre-release.
+          prerelease: ${{ contains(github.ref_name, '-') }}
