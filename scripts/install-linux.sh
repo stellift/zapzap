@@ -10,7 +10,7 @@ if [ -x "$here/zapzap-ui" ]; then
     engine="$here/zapzap-engine"
 else
     ui="$here/../target/x86_64-unknown-none/release/zapzap-ui"
-    engine="$here/../target/x86_64-unknown-linux-gnu/release/zapzap-engine"
+    engine="$here/../target/zapzap-engine"
 fi
 for file in "$ui" "$engine"; do
     [ -x "$file" ] || { echo "missing $file: build first (see README)" >&2; exit 1; }

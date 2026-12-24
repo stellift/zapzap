@@ -47,7 +47,7 @@ jobs:
         run: |
           mkdir -p dist
           cp target/x86_64-unknown-none/release/zapzap-ui dist/
-          cp target/x86_64-unknown-linux-gnu/release/zapzap-engine dist/
+          cp target/zapzap-engine dist/
           cp target/x86_64-unknown-linux-musl/release/zapzap-core dist/
           cp scripts/run-linux.sh scripts/install-linux.sh dist/
           ls -l dist | tee "$GITHUB_STEP_SUMMARY"
