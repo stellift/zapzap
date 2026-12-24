@@ -556,7 +556,7 @@ fn settle(opened: Result<Step>, classify: fn(&SignalProtocolError) -> Step) -> R
     }
 }
 
-fn is_storage(error: &SignalProtocolError) -> bool {
+pub(crate) fn is_storage(error: &SignalProtocolError) -> bool {
     matches!(
         error,
         SignalProtocolError::BackendError(..)
@@ -641,7 +641,7 @@ fn payloads<'a, 'b>(
     found
 }
 
-fn changed(connection: &Connection) -> bool {
+pub(crate) fn changed(connection: &Connection) -> bool {
     unsafe { ffi::sqlite3_changes(connection.raw) > 0 }
 }
 
@@ -649,11 +649,11 @@ fn seconds(ts: i64) -> u32 {
     ts.clamp(0, u32::MAX.into()) as u32
 }
 
-fn now() -> u32 {
+pub(crate) fn now() -> u32 {
     seconds(wacore::time::now_secs_u64() as i64)
 }
 
-fn lookup(database: &Database, sql: &CStr, key: &str) -> Result<Option<String>> {
+pub(crate) fn lookup(database: &Database, sql: &CStr, key: &str) -> Result<Option<String>> {
     let connection = database.lock();
     let mut statement = connection.prepare(sql)?;
     statement.bind_text(1, key)?;

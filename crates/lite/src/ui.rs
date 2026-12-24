@@ -1,4 +1,5 @@
 use crate::receive::{self, Incoming, Update};
+use crate::send::Progress;
 use crate::signal_store::Database;
 use std::ffi::CStr;
 use wacore::libsignal::protocol::error::Result;
@@ -84,6 +85,24 @@ impl Screen {
         }
         say(&["OPEN"]);
         Ok(())
+    }
+
+    pub fn chat(&self, index: usize) -> Option<Jid> {
+        self.chats.get(index).cloned()
+    }
+
+    pub fn progress(&self, chat: &Jid, progress: Progress) {
+        let Some(index) = self.chats.iter().position(|known| known == chat) else { return };
+        let line = match progress {
+            Progress::Sent => return,
+            Progress::Delivered => "DELIVERED",
+            Progress::Read => "READ",
+            Progress::Failed(code) => {
+                eprintln!("a message was not sent: {code:?}");
+                "SENDFAIL"
+            }
+        };
+        say(&[line, &index.to_string()]);
     }
 
     pub fn apply(&mut self, update: Update) -> Result<()> {

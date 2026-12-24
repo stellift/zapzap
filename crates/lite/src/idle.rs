@@ -14,6 +14,7 @@ struct PollFd {
 extern "C" {
     fn madvise(address: *mut c_void, length: usize, advice: i32) -> i32;
     fn poll(fds: *mut PollFd, count: u64, timeout_ms: i32) -> i32;
+    fn read(fd: i32, buffer: *mut c_void, length: usize) -> isize;
 }
 
 pub struct Idle {
@@ -41,14 +42,48 @@ impl Idle {
         Ok(Idle { ranges })
     }
 
-    pub fn wait(&self, fd: i32, timeout_ms: i32) -> bool {
-        let mut fds = PollFd { fd, events: POLLIN, revents: 0 };
-        if unsafe { poll(&mut fds, 1, 100) } != 0 {
-            return true;
+    pub fn wait(&self, fd: i32, timeout_ms: i32) -> Ready {
+        let mut fds = [PollFd { fd, events: POLLIN, revents: 0 }, PollFd { fd: 0, events: POLLIN, revents: 0 }];
+        if unsafe { poll(fds.as_mut_ptr(), 2, 100) } == 0 {
+            for &(start, end) in self.ranges.iter().filter(|range| range.1 > range.0) {
+                unsafe { madvise(start as *mut c_void, end - start, MADV_DONTNEED) };
+            }
+            unsafe { poll(fds.as_mut_ptr(), 2, timeout_ms) };
         }
-        for &(start, end) in self.ranges.iter().filter(|range| range.1 > range.0) {
-            unsafe { madvise(start as *mut c_void, end - start, MADV_DONTNEED) };
+        Ready { socket: fds[0].revents != 0, input: fds[1].revents != 0 }
+    }
+}
+
+pub struct Ready {
+    pub socket: bool,
+    pub input: bool,
+}
+
+#[derive(Default)]
+pub struct Input {
+    pending: Vec<u8>,
+}
+
+impl Input {
+    pub fn fill(&mut self) {
+        let mut chunk = [0u8; 512];
+        let count = unsafe { read(0, chunk.as_mut_ptr().cast(), chunk.len()) };
+        if count <= 0 {
+            std::process::exit(0);
         }
-        unsafe { poll(&mut fds, 1, timeout_ms) != 0 }
+        self.pending.extend_from_slice(&chunk[..count as usize]);
+        if self.pending.len() > 8192 && !self.pending.contains(&b'\n') {
+            self.pending.clear();
+        }
+    }
+
+    pub fn has_line(&self) -> bool {
+        self.pending.contains(&b'\n')
+    }
+
+    pub fn line(&mut self) -> Option<String> {
+        let end = self.pending.iter().position(|&byte| byte == b'\n')?;
+        let line: Vec<u8> = self.pending.drain(..=end).collect();
+        Some(String::from_utf8_lossy(&line[..end]).into_owned())
     }
 }

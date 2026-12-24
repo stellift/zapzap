@@ -87,7 +87,7 @@ pub fn commands() -> Receiver<Command> {
     receiver
 }
 
-fn parse_command(line: &str) -> Option<Command> {
+pub fn parse_command(line: &str) -> Option<Command> {
     if let Some(rest) = line.strip_prefix("DELETE\t") {
         let mut fields = rest.splitn(2, '\t');
         return Some(Command::Delete { chat: fields.next()?.parse().ok()?, id: fields.next()?.to_string() });
