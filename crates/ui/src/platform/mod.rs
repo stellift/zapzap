@@ -1,9 +1,21 @@
+#[cfg(not(windows))]
 pub mod sys;
+#[cfg(windows)]
+#[path = "win_sys.rs"]
+pub mod sys;
+#[cfg(windows)]
+mod win32;
+#[cfg(not(windows))]
 mod x11;
 
+#[cfg(windows)]
+pub use win32::Window;
+#[cfg(not(windows))]
 pub use x11::Window;
 
 /// What a key press means once the keyboard layout is applied.
+// Windows composes dead keys itself and reports no other keys.
+#[cfg_attr(windows, allow(dead_code))]
 pub enum Key {
     Char(char),
     /// An accent waiting for the letter it goes on (`~` then `a` gives ã).

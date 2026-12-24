@@ -12,7 +12,8 @@ Tentamos essa otimização *especializando* o software:
 O motor usa uma cópia enxuta do [whatsapp-rust](https://github.com/jlucaso1/whatsapp-rust) 0.7.0 ao lado deste repositório. `scripts/fetch-fork.sh` baixa o original e aplica `patches/whatsapp-rust-0.7.0.patch`.
 
 - Linux (interface + motor + demo): `scripts/fetch-fork.sh && scripts/build-linux.sh && scripts/build-engine.sh` (Rust nightly com `rust-src`); rode com `scripts/run-linux.sh` (ou `--demo`).
-- Windows, macOS e FreeBSD: só o motor e o núcleo de demonstração (`cargo build --release -p zapzap-engine -p zapzap-core --bins`). A interface fala com o X11 por chamadas de sistema do Linux e ainda não existe para esses sistemas.
+- Windows (experimental): `cargo build --release -p zapzap-engine` e `scripts/build-windows.sh` (nightly com `rust-src`). Deixe `zapzap-ui.exe` e `zapzap-engine.exe` na mesma pasta e abra o `zapzap-ui.exe` (na release ele se chama `zapzap.exe`). Os erros do motor ficam em `%LOCALAPPDATA%\zapzap\zapzap.log`.
+- macOS e FreeBSD: só o motor e o núcleo de demonstração (`cargo build --release -p zapzap-engine -p zapzap-core --bins`). A interface ainda não existe para esses sistemas.
 
 ## Instalar (Linux)
 

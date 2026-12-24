@@ -86,11 +86,21 @@ jobs:
           cargo test -p zapzap-qr
       - name: Build
         run: cargo build --release -p zapzap-engine -p zapzap-core --bins
+      - uses: dtolnay/rust-toolchain@nightly
+        if: runner.os == 'Windows'
+        with:
+          components: rust-src
+      - name: Build the ui (no_std, Windows only)
+        if: runner.os == 'Windows'
+        run: RUSTUP_TOOLCHAIN=nightly ./scripts/build-windows.sh
       - name: Collect
         run: |
           mkdir -p dist
           cp "target/release/zapzap-engine${{ matrix.exe }}" dist/
           cp "target/release/zapzap-core${{ matrix.exe }}" dist/
+          if [ "$RUNNER_OS" = Windows ]; then
+            cp target/x86_64-pc-windows-msvc/release/zapzap-ui.exe dist/zapzap.exe
+          fi
           ls -l dist | tee "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v4
         with:

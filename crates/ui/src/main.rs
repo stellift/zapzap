@@ -64,6 +64,7 @@ impl Notice {
     }
 }
 
+#[cfg(not(windows))]
 core::arch::global_asm!(
     ".globl _start",
     "_start:",
@@ -80,10 +81,48 @@ fn panic(_: &core::panic::PanicInfo) -> ! {
     sys::exit(101)
 }
 
+#[cfg(not(windows))]
 unsafe extern "C" fn entry(stack: *const usize) -> ! {
     let argc = *stack;
     run(stack.add(argc + 2).cast())
 }
+
+/// Where Windows starts the program (see `/ENTRY` in `scripts/build-windows.sh`).
+#[cfg(windows)]
+#[no_mangle]
+unsafe extern "system" fn zapzap_entry() -> ! {
+    run(core::ptr::null())
+}
+
+/// The mark the MSVC toolchain wants from a program that uses floating point.
+#[cfg(windows)]
+#[no_mangle]
+static _fltused: i32 = 0;
+
+// The stack probe MSVC code calls before a frame larger than a page: touch each page of the `rax` bytes
+// about to be taken, in order, so the guard page grows the stack. Keeps every register but the flags.
+#[cfg(windows)]
+core::arch::global_asm!(
+    ".globl __chkstk",
+    "__chkstk:",
+    "push rcx",
+    "push rax",
+    "lea rcx, [rsp + 24]",
+    "cmp rax, 0x1000",
+    "jb 3f",
+    "2:",
+    "sub rcx, 0x1000",
+    "test [rcx], rcx",
+    "sub rax, 0x1000",
+    "cmp rax, 0x1000",
+    "ja 2b",
+    "3:",
+    "sub rcx, rax",
+    "test [rcx], rcx",
+    "pop rax",
+    "pop rcx",
+    "ret",
+);
 
 fn number(bytes: &[u8]) -> Option<usize> {
     bytes.iter().try_fold(0usize, |total, &digit| digit.is_ascii_digit().then(|| total * 10 + (digit - b'0') as usize))

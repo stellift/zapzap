@@ -841,6 +841,12 @@ async fn serve_commands(shared: Shared, client: Arc<Client>, mut commands: mpsc:
             }
         }
     }
+    // The ui closed the pipe (on Windows nothing else would end this process).
+    let history = shared.lock().expect("state").history.clone();
+    if let Some(history) = history {
+        let _ = history.flush().await;
+    }
+    std::process::exit(0);
 }
 
 /// Left in the data folder when the phone unlinks this device: the next start pairs from scratch.
