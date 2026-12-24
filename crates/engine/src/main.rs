@@ -30,6 +30,7 @@ use zapzap_core::trim;
 #[cfg(all(target_os = "linux", target_env = "gnu"))]
 extern "C" {
     fn malloc_trim(pad: usize) -> i32;
+    fn mallopt(parameter: i32, value: i32) -> i32;
 }
 
 /// SQLite's page cache, per connection (its default is 512).
@@ -1325,8 +1326,20 @@ async fn run() {
 }
 
 fn main() {
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    unsafe {
+        mallopt(-8, 1);
+        mallopt(-3, 16 * 1024);
+        mallopt(-1, 0);
+    }
     trim::keep_trimmed();
-    let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("async runtime");
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .max_blocking_threads(2)
+        .thread_stack_size(256 * 1024)
+        .thread_keep_alive(std::time::Duration::from_secs(1))
+        .build()
+        .expect("async runtime");
     runtime.block_on(run());
 }
 
