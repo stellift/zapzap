@@ -1,7 +1,9 @@
+mod codec;
 mod relay;
 mod sound;
 
 use bytes::Bytes;
+use codec::Codec;
 use relay::Relay;
 use sound::Sound;
 use std::io::Write;
@@ -10,7 +12,8 @@ use std::os::fd::RawFd;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use wacore::voip::relay_parse::WEB_CLIENT_RELAY_PORT;
 use wacore::voip::{
-    AudioConfig, CallConfig, CallDirection, CallEngine, CallEvent, Input, Output, TxIdSource,
+    AudioConfig, AudioFormat, CallConfig, CallDirection, CallEngine, CallEvent, Input, Output,
+    TxIdSource,
 };
 use zapzap_core::voice::{Order, Report, Setup};
 
@@ -84,6 +87,14 @@ fn wait(descriptors: &[RawFd], until: Instant) -> Vec<bool> {
     waiting.iter().map(|one| one.found != 0).collect()
 }
 
+fn audio(setup: &Setup) -> Result<AudioConfig, String> {
+    match setup.opus {
+        true => Ok(AudioConfig::encoded(AudioFormat::OPUS_16KHZ_60MS)),
+        false if cfg!(feature = "mlow") => Ok(AudioConfig::MLOW_PCM),
+        false => Err("this build has no MLow".into()),
+    }
+}
+
 fn engine(setup: &Setup) -> Result<CallEngine, String> {
     let config = CallConfig {
         call_id: setup.call_id.clone(),
@@ -95,7 +106,7 @@ fn engine(setup: &Setup) -> Result<CallEngine, String> {
         peer_lid: setup.peer_lid.clone(),
         call_key: setup.key.clone(),
         ssrc: setup.ssrc,
-        audio: AudioConfig::MLOW_PCM,
+        audio: audio(setup)?,
         relay_token: setup.token.clone(),
         relay_ip: setup.relay_ip.clone(),
         relay_port: setup.relay_port,
@@ -108,9 +119,15 @@ fn engine(setup: &Setup) -> Result<CallEngine, String> {
     CallEngine::new(config, Box::new(Random)).map_err(|error| error.to_string())
 }
 
+fn silenced(error: std::io::Error) -> String {
+    format!("no sound: {error}")
+}
+
 struct Voice {
     engine: CallEngine,
     epoch: Instant,
+    opus: bool,
+    codec: Option<Codec>,
     sound: Option<Sound>,
     muted: bool,
 }
@@ -135,8 +152,11 @@ impl Voice {
                 if !lid.is_empty() && !self.engine.rekey_recv(&lid) {
                     return Err("the keys of the other side cannot be used".into());
                 }
+                if self.opus {
+                    self.codec = Some(Codec::new()?);
+                }
                 let sound = Sound::open(self.muted);
-                self.sound = Some(sound.map_err(|error| format!("no sound: {error}"))?);
+                self.sound = Some(sound.map_err(silenced)?);
             }
         }
         Ok(())
@@ -148,8 +168,20 @@ impl Voice {
                 Output::Transmit(packet) => relay.send(&packet)?,
                 Output::Playout(samples) => {
                     if let Some(sound) = &mut self.sound {
-                        sound.play(&samples);
+                        sound.play(&samples).map_err(silenced)?;
                     }
+                }
+                Output::EncodedAudio(frame) => {
+                    let (Some(sound), Some(codec)) = (&mut self.sound, &mut self.codec) else {
+                        continue;
+                    };
+                    let mut played = Ok(());
+                    codec.decode(frame.sequence_number, &frame.data, |samples| {
+                        if played.is_ok() {
+                            played = sound.play(samples);
+                        }
+                    })?;
+                    played.map_err(silenced)?;
                 }
                 Output::Event(CallEvent::RelayAllocated) => report(&Report::Ready),
                 Output::Event(CallEvent::RelayAllocateFailed(code)) => {
@@ -164,6 +196,24 @@ impl Voice {
         }
     }
 
+    fn hear(&mut self) -> Result<(), String> {
+        let now = self.now();
+        let Some(sound) = &mut self.sound else {
+            return Ok(());
+        };
+        let Some(frame) = sound.hear().map_err(silenced)? else {
+            return Ok(());
+        };
+        let engine = &mut self.engine;
+        match &mut self.codec {
+            Some(codec) => codec.encode(frame, |packet| {
+                engine.handle_input(now, Input::EncodedAudio(packet));
+            }),
+            None => engine.handle_input(now, Input::MicFrame(&frame[..])),
+        }
+        Ok(())
+    }
+
     fn deadline(&self) -> Option<Instant> {
         let at = self.engine.poll_timeout()?;
         self.epoch.checked_add(Duration::from_millis(at))
@@ -175,13 +225,13 @@ fn dial(setup: &Setup) -> Result<Vec<Relay>, String> {
         .relay_ip
         .parse()
         .map_err(|_| "strange relay address")?;
-    let certificate = relay::certificate()?;
+    let identity = relay::Identity::new()?;
     let mut ports = vec![setup.relay_port, WEB_CLIENT_RELAY_PORT];
     ports.dedup();
     let mut relays = Vec::with_capacity(ports.len());
     let mut trouble = String::from("no relay");
     for port in ports {
-        match Relay::dial(SocketAddr::new(ip, port), certificate.clone()) {
+        match Relay::dial(SocketAddr::new(ip, port), identity.clone()) {
             Ok(relay) => relays.push(relay),
             Err(error) => trouble = error,
         }
@@ -258,10 +308,7 @@ fn talk(voice: &mut Voice, relay: &mut Relay, orders: &mut Orders) -> Result<(),
             voice.engine.handle_input(now, Input::RelayPacket(&packet));
         }
         if ready[2] {
-            if let Some(frame) = voice.sound.as_mut().and_then(Sound::hear) {
-                let now = voice.now();
-                voice.engine.handle_input(now, Input::MicFrame(&frame[..]));
-            }
+            voice.hear()?;
         }
         let now = voice.now();
         if voice.engine.poll_timeout().is_some_and(|at| at <= now) {
@@ -284,6 +331,8 @@ fn run(orders: &mut Orders) -> Result<(), String> {
     let mut voice = Voice {
         engine: engine(&setup)?,
         epoch: Instant::now(),
+        opus: setup.opus,
+        codec: None,
         sound: None,
         muted: false,
     };

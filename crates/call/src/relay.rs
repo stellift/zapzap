@@ -1,5 +1,7 @@
 use bytes::Bytes;
-use dimpl::{Config, Dtls, DtlsCertificate, Output};
+use dimpl::certificate::generate_self_signed_certificate;
+use dimpl::crypto::{rust_crypto, CryptoProvider, SupportedKxGroup};
+use dimpl::{Config, Dtls, DtlsCertificate, NamedGroup, Output};
 use sctp_proto::{
     Association, AssociationHandle, ClientConfig, DatagramEvent, Endpoint, EndpointConfig, Event,
     Payload, PayloadProtocolIdentifier, ReliabilityType, TransportConfig,
@@ -12,6 +14,7 @@ use std::time::{Duration, Instant};
 
 const DATAGRAM: usize = 2048;
 const MTU: usize = 1150;
+const LIGHT_GROUPS: [NamedGroup; 2] = [NamedGroup::X25519, NamedGroup::Secp256r1];
 const MAX_MESSAGE: u32 = 4096;
 const RECEIVE_BUFFER: u32 = 64 * 1024;
 const MAX_WAITING: usize = 32 * 1024;
@@ -30,8 +33,32 @@ pub struct Relay {
     wake: Instant,
 }
 
-pub fn certificate() -> Outcome<DtlsCertificate> {
-    dimpl::certificate::generate_self_signed_certificate().map_err(|error| error.to_string())
+#[derive(Clone)]
+pub struct Identity {
+    config: Arc<Config>,
+    certificate: DtlsCertificate,
+}
+
+impl Identity {
+    pub fn new() -> Outcome<Self> {
+        let all = rust_crypto::default_provider();
+        let light = |group: &&dyn SupportedKxGroup| LIGHT_GROUPS.contains(&group.name());
+        let groups: Vec<_> = all.kx_groups.iter().copied().filter(light).collect();
+        let provider = CryptoProvider {
+            kx_groups: groups.leak(),
+            ..all
+        };
+        let config = Config::builder()
+            .mtu(MTU)
+            .srtp_profiles(&[])
+            .with_crypto_provider(provider)
+            .build()
+            .map_err(failed)?;
+        Ok(Identity {
+            config: Arc::new(config),
+            certificate: generate_self_signed_certificate().map_err(failed)?,
+        })
+    }
 }
 
 fn failed(error: impl std::fmt::Display) -> String {
@@ -39,7 +66,7 @@ fn failed(error: impl std::fmt::Display) -> String {
 }
 
 impl Relay {
-    pub fn dial(address: SocketAddr, certificate: DtlsCertificate) -> Outcome<Self> {
+    pub fn dial(address: SocketAddr, identity: Identity) -> Outcome<Self> {
         let any = if address.is_ipv6() {
             "[::]:0"
         } else {
@@ -48,13 +75,8 @@ impl Relay {
         let socket = UdpSocket::bind(any).map_err(failed)?;
         socket.connect(address).map_err(failed)?;
         socket.set_nonblocking(true).map_err(failed)?;
-        let config = Config::builder()
-            .mtu(MTU)
-            .srtp_profiles(&[])
-            .build()
-            .map_err(failed)?;
         let now = Instant::now();
-        let mut dtls = Dtls::new_12(Arc::new(config), certificate, now);
+        let mut dtls = Dtls::new_12(identity.config, identity.certificate, now);
         dtls.set_active(true);
         dtls.handle_timeout(now).map_err(failed)?;
         let mut relay = Relay {
@@ -183,7 +205,7 @@ impl Relay {
         config.transport = Arc::new(
             TransportConfig::default()
                 .with_max_receive_buffer_size(RECEIVE_BUFFER)
-                .with_max_message_size(MAX_MESSAGE),
+                .with_max_send_message_size(MAX_MESSAGE),
         );
         let association = self
             .endpoint

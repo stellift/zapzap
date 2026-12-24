@@ -15,10 +15,12 @@ use wacore::libsignal::protocol::{
 use wacore::messages::MessageUtils;
 use wacore::send::needs_device_identity;
 use wacore::stanza::call::{
-    build_accept, build_offer, build_offer_ack_receipt, build_preaccept, build_reject,
-    build_terminate, find_relay, parse_call_stanza, AcceptParams, OfferDeviceKey, OfferParams,
-    TerminateParams, CAPABILITY_OFFER, REJECT_REASON_BUSY, TERMINATE_REASON_ACCEPTED_ELSEWHERE,
-    TERMINATE_REASON_REJECTED_ELSEWHERE, TERMINATE_REASON_TIMEOUT,
+    build_accept, build_offer, build_offer_ack_receipt, build_preaccept_with_capability,
+    build_reject, build_terminate, find_relay, parse_call_stanza, standard_opus_voip_settings,
+    AcceptParams, OfferDeviceKey, OfferParams, TerminateParams, CAPABILITY_OFFER,
+    CAPABILITY_PREACCEPT, CAPABILITY_STANDARD_OPUS_OFFER, CAPABILITY_STANDARD_OPUS_PREACCEPT,
+    REJECT_REASON_BUSY, TERMINATE_REASON_ACCEPTED_ELSEWHERE, TERMINATE_REASON_REJECTED_ELSEWHERE,
+    TERMINATE_REASON_TIMEOUT,
 };
 use wacore::store::Device;
 use wacore::types::call::{CallAction, CallAudioCodec, IncomingCall};
@@ -32,6 +34,15 @@ use zapzap_core::call::{Audio, Calls as State, Event};
 use zapzap_core::voice::{Order, Report, Setup};
 
 const RATE: &str = "16000";
+const OPUS: bool = true;
+const ABLE: [u8; 7] = match OPUS {
+    true => CAPABILITY_STANDARD_OPUS_OFFER,
+    false => CAPABILITY_OFFER,
+};
+const PREPARED: [u8; 7] = match OPUS {
+    true => CAPABILITY_STANDARD_OPUS_PREACCEPT,
+    false => CAPABILITY_PREACCEPT,
+};
 const ANSWER_TIMEOUT: Duration = Duration::from_secs(30);
 const RELAY_TIMEOUT: Duration = Duration::from_secs(10);
 const RING_TIME: Duration = Duration::from_secs(60);
@@ -245,6 +256,7 @@ impl Live {
         let config = build(&self.id, &own, &peer, std::mem::take(&mut self.key), relay)?;
         let setup = Setup {
             outgoing: self.outgoing,
+            opus: OPUS,
             call_id: config.call_id,
             own_lid: config.self_lid,
             peer_lid: config.peer_lid,
@@ -384,12 +396,13 @@ impl Calls {
         live.stage = Phase::Talking;
         live.until = None;
         live.answerer = Some(offer.from.clone());
-        output.nodes.push(build_preaccept(
+        output.nodes.push(build_preaccept_with_capability(
             &live.id,
             &live.peer,
             &live.creator,
             &stanza_id(),
             &[RATE],
+            &PREPARED,
             false,
         ));
         match Self::take(&self.program, signal, device, live, &offer) {
@@ -433,8 +446,8 @@ impl Calls {
             audio_rates: &[RATE],
             relay_te: None,
             rte: None,
-            voip_settings: None,
-            capability: Some(&CAPABILITY_OFFER),
+            voip_settings: OPUS.then(|| standard_opus_voip_settings(false)),
+            capability: Some(&ABLE),
             video: false,
             peer_abtest_bucket: None,
             peer_abtest_bucket_id_list: None,
@@ -844,7 +857,7 @@ fn offer(signal: &SignalStore, device: &Device, live: &mut Live) -> anyhow::Resu
         call_creator: &live.creator,
         device_keys: &keys,
         privacy_token: None,
-        capability: Some(&CAPABILITY_OFFER),
+        capability: Some(&ABLE),
         device_identity: identity.as_deref(),
         id: Some(&id),
         multi_device: live.ringing.len() > 1,
@@ -1073,6 +1086,20 @@ mod tests {
             .map(|node| action(node).tag.as_ref())
             .collect();
         assert_eq!(tags, ["preaccept", "accept"]);
+        let able = |node: &Node, tag| {
+            let node = child(node, &[tag, "capability"]).as_node_ref();
+            node.content_bytes().unwrap().to_vec()
+        };
+        assert_eq!(able(&offer, "offer"), CAPABILITY_STANDARD_OPUS_OFFER);
+        assert_eq!(
+            able(&answered.nodes[0], "preaccept"),
+            CAPABILITY_STANDARD_OPUS_PREACCEPT
+        );
+        assert_eq!(
+            able(&answered.nodes[1], "accept"),
+            CAPABILITY_STANDARD_OPUS_OFFER
+        );
+        child(&answered.nodes[1], &["accept", "voip_settings"]);
 
         let from = Jid::lid(ALICE_LID).with_device(4);
         let quiet = phone.handle(&world.me, &arriving(&answered.nodes[0], &from, false));
@@ -1098,6 +1125,7 @@ mod tests {
             Setup::parse(&callee[0]).unwrap(),
         );
         assert!(ours.outgoing && !theirs.outgoing);
+        assert!(ours.opus && theirs.opus);
         assert!(ours.key.len() == 32 && ours.key == theirs.key);
         assert_eq!(ours.call_id, theirs.call_id);
         assert_eq!(ours.own_lid, theirs.peer_lid);

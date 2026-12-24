@@ -1,6 +1,7 @@
 #[derive(Clone, PartialEq)]
 pub struct Setup {
     pub outgoing: bool,
+    pub opus: bool,
     pub call_id: String,
     pub own_lid: String,
     pub peer_lid: String,
@@ -43,6 +44,7 @@ impl Setup {
     pub fn line(&self) -> String {
         [
             if self.outgoing { "1" } else { "0" }.to_string(),
+            if self.opus { "1" } else { "0" }.to_string(),
             hex(self.call_id.as_bytes()),
             hex(self.own_lid.as_bytes()),
             hex(self.peer_lid.as_bytes()),
@@ -63,6 +65,7 @@ impl Setup {
         let text = |field: &str| String::from_utf8(unhex(field)?).ok();
         let setup = Setup {
             outgoing: next()? == "1",
+            opus: next()? == "1",
             call_id: text(next()?)?,
             own_lid: text(next()?)?,
             peer_lid: text(next()?)?,
@@ -122,6 +125,7 @@ mod tests {
     fn everything_survives_the_pipe() {
         let setup = Setup {
             outgoing: true,
+            opus: false,
             call_id: "00AB\tç".into(),
             own_lid: "1:7@lid".into(),
             peer_lid: "2@lid".into(),
