@@ -1795,7 +1795,7 @@ static mut NEXT_WRAP: usize = 0;
 pub fn new_frame() {
     let wraps = unsafe { &mut *core::ptr::addr_of_mut!(WRAPPED) };
     for wrap in wraps {
-        wrap.len = 0;
+        wrap.text = 0;
     }
 }
 
