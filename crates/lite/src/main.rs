@@ -4,6 +4,7 @@ mod history;
 mod idle;
 mod media;
 mod net;
+mod number;
 mod older;
 mod prekeys;
 mod presence;
@@ -296,6 +297,7 @@ fn command(signal: &SignalStore, device: &Device, screen: &mut ui::Screen, outbo
             done(outbox.read(signal, device, &to))
         }
         Some(Command::View { chat }) => {
+            screen.view(chat);
             let nodes = screen.chat(chat).filter(|jid| !jid.to_string().ends_with("@g.us")).map(|jid| presence::subscribe(&jid));
             send::Output { nodes: nodes.into_iter().collect(), ..Default::default() }
         }
@@ -410,6 +412,49 @@ fn ring(session: Option<&mut Session<'_>>, screen: &mut ui::Screen, output: call
     Ok(())
 }
 
+fn landed(signal: &SignalStore, device: &Device, screen: &mut ui::Screen, calls: &mut calls::Calls, found: number::Found) -> calls::Output {
+    use number::{Outcome, Purpose};
+    let refused = |reason: &str| {
+        let failed = ["CALLSTATE", "failed", "Não foi possível ligar", reason];
+        Ok(calls::Output { lines: vec![failed.map(String::from).into()], ..Default::default() })
+    };
+    let result = match (found.purpose, found.outcome) {
+        (Purpose::Open, Outcome::Here(jid)) => screen.open_person(&jid).map(|()| Default::default()),
+        (Purpose::Open, outcome) => {
+            say(&["STATUS", if outcome == Outcome::Nowhere { "Este número não está no WhatsApp." } else { "Não foi possível procurar este número." }]);
+            Ok(Default::default())
+        }
+        (Purpose::Call, Outcome::Here(jid)) => calls.dial(signal, device, &jid, &format!("+{}", found.digits)),
+        (Purpose::Call, Outcome::Nowhere) => refused("Este número não está no WhatsApp."),
+        (Purpose::Call, Outcome::Unknown) => refused("Não foi possível procurar este número."),
+    };
+    result.unwrap_or_else(|error: SignalProtocolError| {
+        eprintln!("cannot do that: {error}");
+        Default::default()
+    })
+}
+
+fn look_up(signal: &SignalStore, device: &Device, screen: &mut ui::Screen, calls: &mut calls::Calls, numbers: &mut number::Numbers, line: &str) -> Option<calls::Output> {
+    let (purpose, name) = match parse_command(line)? {
+        Command::OpenChat { name } => (number::Purpose::Open, name),
+        Command::Dial { name } => (number::Purpose::Call, name),
+        Command::Hangup => {
+            numbers.cancel(number::Purpose::Call);
+            return None;
+        }
+        _ => return None,
+    };
+    let digits = number::digits(&name)?;
+    Some(match numbers.ask(signal, purpose, &digits) {
+        Ok(number::Answer::Asked(node)) => calls::Output { nodes: vec![node], ..Default::default() },
+        Ok(number::Answer::Ready(found)) => landed(signal, device, screen, calls, found),
+        Err(error) => {
+            eprintln!("cannot do that: {error}");
+            Default::default()
+        }
+    })
+}
+
 fn call_command(signal: &SignalStore, device: &Device, screen: &ui::Screen, calls: &mut calls::Calls, line: &str) -> Option<calls::Output> {
     let dial = |calls: &mut calls::Calls, found: Result<Option<(Jid, String)>, SignalProtocolError>| match found {
         Ok(Some((jid, name))) => calls.dial(signal, device, &jid, &name),
@@ -448,13 +493,17 @@ fn upload_keys(session: &mut Session<'_>, signal: &SignalStore, device: &Device)
     Ok(spec)
 }
 
-fn serve(mut session: Session<'_>, store: &store::Store, signal: &SignalStore, screen: &mut ui::Screen, outbox: &mut send::Outbox, device: &mut Device, delay: &mut Duration, history: &mut history::History, calls: &mut calls::Calls, settings: &mut appstate::AppState, older: &mut older::Older) -> Result<End, Failure> {
+fn serve(mut session: Session<'_>, store: &store::Store, signal: &SignalStore, screen: &mut ui::Screen, outbox: &mut send::Outbox, device: &mut Device, delay: &mut Duration, history: &mut history::History, calls: &mut calls::Calls, settings: &mut appstate::AppState, older: &mut older::Older, numbers: &mut number::Numbers) -> Result<End, Failure> {
     let mut upload: Option<PreKeyUploadSpec> = None;
     let mut references: VecDeque<String> = VecDeque::new();
     let mut rotate: Option<Instant> = None;
     let mut first = true;
     loop {
         while let Some(line) = session.input.line() {
+            if let Some(output) = look_up(signal, device, screen, calls, numbers, &line) {
+                ring(Some(&mut session), screen, output)?;
+                continue;
+            }
             if let Some(output) = call_command(signal, device, screen, calls, &line) {
                 ring(Some(&mut session), screen, output)?;
                 continue;
@@ -481,12 +530,16 @@ fn serve(mut session: Session<'_>, store: &store::Store, signal: &SignalStore, s
         while let Some(wanted) = older.expired() {
             screen.older_arrived(&wanted)?;
         }
+        while let Some(found) = numbers.expired() {
+            let output = landed(signal, device, screen, calls, found);
+            ring(Some(&mut session), screen, output)?;
+        }
         let output = settings.step(signal, device)?;
         followed(&mut session, screen, output)?;
         let output = calls.step();
         ring(Some(&mut session), screen, output)?;
         session.others = [history.descriptor().or(settings.descriptor()).unwrap_or(-1), calls.descriptor().unwrap_or(-1)];
-        let deadline = [rotate, outbox.deadline(), history.deadline(), calls.deadline(), settings.deadline(), older.deadline()].into_iter().flatten().min();
+        let deadline = [rotate, outbox.deadline(), history.deadline(), calls.deadline(), settings.deadline(), older.deadline(), numbers.deadline()].into_iter().flatten().min();
         let Some(data) = session.next_node(deadline)? else {
             if rotate.is_none_or(|at| Instant::now() < at) {
                 continue;
@@ -563,6 +616,7 @@ fn serve(mut session: Session<'_>, store: &store::Store, signal: &SignalStore, s
                     history.connected();
                     settings.connected();
                     older.connected();
+                    numbers.connected();
                 }
                 let output = calls.connected();
                 ring(Some(&mut session), screen, output)?;
@@ -625,6 +679,14 @@ fn serve(mut session: Session<'_>, store: &store::Store, signal: &SignalStore, s
             ring(Some(&mut session), screen, output)?;
         }
         if matches!(node.tag.as_ref(), "message" | "iq" | "notification") {
+            let mut updates = Vec::new();
+            if let Some(found) = numbers.handle(signal, &node, &mut updates)? {
+                for update in updates {
+                    screen.apply(update)?;
+                }
+                let output = landed(signal, device, screen, calls, found);
+                ring(Some(&mut session), screen, output)?;
+            }
             let output = history.handle(signal, &node)?;
             synced(&mut session, store, screen, device, older, output)?;
             let output = settings.handle(signal, &node)?;
@@ -662,6 +724,7 @@ fn run() -> Result<(), Failure> {
     let mut calls = calls::Calls::new(calls::program());
     let mut settings = appstate::AppState::new(directory.clone(), net::open_media);
     let mut older = older::Older::default();
+    let mut numbers = number::Numbers::default();
     if device.pn.is_some() {
         screen.load()?;
         if !device.push_name.is_empty() {
@@ -685,12 +748,17 @@ fn run() -> Result<(), Failure> {
                 versioned = true;
             }
             let session = Session::open(&device, &mut input)?;
-            serve(session, &store, &signal, &mut screen, &mut outbox, &mut device, &mut delay, &mut history, &mut calls, &mut settings, &mut older)
+            serve(session, &store, &signal, &mut screen, &mut outbox, &mut device, &mut delay, &mut history, &mut calls, &mut settings, &mut older, &mut numbers)
         })();
         outbox.disconnected();
         history.disconnected();
         settings.disconnected();
         older.disconnected();
+        numbers.disconnected();
+        while let Some(found) = numbers.expired() {
+            let output = landed(&signal, &device, &mut screen, &mut calls, found);
+            ring(None, &mut screen, output)?;
+        }
         let output = calls.disconnected();
         ring(None, &mut screen, output)?;
         match attempt {
@@ -716,7 +784,7 @@ fn run() -> Result<(), Failure> {
         }
         pause(&mut input, &idle, delay, |line| {
             match line {
-                Some(line) => match call_command(&signal, &device, &screen, &mut calls, line) {
+                Some(line) => match look_up(&signal, &device, &mut screen, &mut calls, &mut numbers, line).or_else(|| call_command(&signal, &device, &screen, &mut calls, line)) {
                     Some(output) => {
                         if let Err(error) = ring(None, &mut screen, output) {
                             eprintln!("{error}");

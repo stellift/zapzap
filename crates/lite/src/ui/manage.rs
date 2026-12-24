@@ -86,14 +86,15 @@ impl Screen {
             say(&["STATUS", "Não foi possível abrir a conversa."]);
             return Ok(());
         };
-        let jid = crate::receive::resolve(&self.database, &jid)?;
         if name.is_empty() {
-            history::remember(&self.database, &jid, "Você", history::SAVED)?;
+            let own = crate::receive::resolve(&self.database, &jid)?;
+            history::remember(&self.database, &own, "Você", history::SAVED)?;
         }
-        if !self.chats.contains(&jid) && self.chats.len() >= MAX_CHATS {
-            say(&["STATUS", "Há conversas demais abertas."]);
-            return Ok(());
-        }
+        self.open_person(&jid)
+    }
+
+    pub fn open_person(&mut self, jid: &Jid) -> Result<()> {
+        let jid = crate::receive::resolve(&self.database, jid)?;
         let known = self.chats.contains(&jid);
         let index = self.add(&jid, "")?;
         if known {
@@ -124,6 +125,23 @@ impl Screen {
     pub fn contact_at(&self, chat: usize) -> Result<Option<(Jid, String)>> {
         let Some(jid) = self.chats.get(chat) else { return Ok(None) };
         Ok(Some((jid.clone(), self.name_of(jid)?)))
+    }
+
+    pub fn view(&mut self, chat: usize) {
+        self.viewing = Some(chat);
+    }
+
+    pub(super) fn quietest(&self) -> Result<usize> {
+        let mut found = (true, i64::MAX, 0);
+        for (index, jid) in self.chats.iter().enumerate() {
+            if self.viewing == Some(index) {
+                continue;
+            }
+            let last = self.rows(c"SELECT ts FROM messages WHERE chat=?1 ORDER BY ts DESC LIMIT 1", Some(&jid.to_string()))?.pop();
+            let last = last.and_then(|ts| ts.parse().ok()).unwrap_or(0);
+            found = found.min((!self.removed.contains(&index), last, index));
+        }
+        Ok(found.2)
     }
 
     pub(super) fn restore(&mut self, index: usize) -> Result<()> {
@@ -217,5 +235,46 @@ impl Screen {
             say(&["REACTIONS", index, id, &mine, &counts]);
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::send::tests::{Side, ME, ME_LID};
+    use crate::send::Value::{Number, Text};
+    use crate::signal_store::Database;
+
+    fn person(number: usize) -> Jid {
+        Jid::pn(format!("55119000{number:05}"))
+    }
+
+    fn write(database: &Database, chat: &Jid, ts: u32) {
+        let sql = c"INSERT INTO messages(chat, sender, id, ts, from_me, text) VALUES(?1, ?1, ?2, ?3, 0, 'oi')";
+        crate::send::run(database, sql, &[Text(&chat.to_string()), Text(&format!("M{ts}")), Number(ts)]).unwrap();
+    }
+
+    #[test]
+    fn a_new_conversation_takes_the_place_of_the_quietest() {
+        let me = Side::new(ME, ME_LID, 7);
+        let database = me.signal.database();
+        history::create_tables(database).unwrap();
+        appstate::create_tables(database).unwrap();
+        let mut screen = Screen::new(database).unwrap();
+        for number in 0..MAX_CHATS {
+            write(database, &person(number), 100 + number as u32);
+            assert_eq!(screen.add(&person(number), "").unwrap(), number);
+        }
+        screen.view(0);
+        assert_eq!(screen.add(&person(5), "").unwrap(), 5);
+        write(database, &person(100), 900);
+        assert_eq!(screen.add(&person(100), "").unwrap(), 1);
+        assert_eq!(screen.chat(1), Some(person(100)));
+        screen.gone(&person(30));
+        assert_eq!(screen.add(&person(101), "").unwrap(), 30);
+        assert!(screen.removed.is_empty());
+        screen.view(30);
+        assert_eq!(screen.add(&person(102), "").unwrap(), 0);
+        assert_eq!(screen.chats.len(), MAX_CHATS);
     }
 }

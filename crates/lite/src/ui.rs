@@ -19,11 +19,12 @@ pub struct Screen {
     database: Database,
     chats: Vec<Jid>,
     removed: Vec<usize>,
+    viewing: Option<usize>,
 }
 
 impl Screen {
     pub fn new(database: &Database) -> Result<Self> {
-        Ok(Screen { database: database.clone(), chats: Vec::new(), removed: Vec::new() })
+        Ok(Screen { database: database.clone(), chats: Vec::new(), removed: Vec::new(), viewing: None })
     }
 
     fn rows(&self, sql: &CStr, key: Option<&str>) -> Result<Vec<String>> {
@@ -53,8 +54,16 @@ impl Screen {
         if let Some(index) = self.chats.iter().position(|known| known == jid) {
             return Ok(index);
         }
-        self.chats.push(jid.clone());
-        let index = self.chats.len() - 1;
+        let index = if self.chats.len() < MAX_CHATS {
+            self.chats.push(jid.clone());
+            self.chats.len() - 1
+        } else {
+            let index = self.quietest()?;
+            self.chats[index] = jid.clone();
+            self.removed.retain(|&gone| gone != index);
+            say(&["FORGET", &index.to_string()]);
+            index
+        };
         say(&["CHAT", &index.to_string(), "0", time, &self.name_of(jid)?, ""]);
         if appstate::muted(&self.database, jid)? {
             say(&["MUTED", &index.to_string(), "1"]);
@@ -66,6 +75,7 @@ impl Screen {
         say(&["RESET"]);
         self.chats.clear();
         self.removed.clear();
+        self.viewing = None;
         let recent = self.rows(c"SELECT m.chat || char(31) || max(m.ts) FROM messages m LEFT JOIN chat_marks k ON k.chat=m.chat WHERE coalesce(k.archived, 0)=0 GROUP BY m.chat ORDER BY coalesce(k.pinned, 0) DESC, max(m.ts) DESC LIMIT 40", None)?;
         for row in recent.iter().take(SHOWN_CHATS) {
             let Some((chat, ts)) = row.split_once('\u{1f}') else { continue };
@@ -175,9 +185,6 @@ impl Screen {
             if !message.is_group {
                 history::remember(&self.database, &message.chat, &message.push_name, history::PUSHED)?;
             }
-        }
-        if !self.chats.contains(&message.chat) && self.chats.len() >= MAX_CHATS {
-            return self.load();
         }
         let index = self.add(&message.chat, &clock_at(message.ts))?;
         self.restore(index)?;
