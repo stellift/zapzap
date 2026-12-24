@@ -1,0 +1,54 @@
+use std::ffi::c_void;
+use std::io::{self, Read};
+
+const MADV_DONTNEED: i32 = 4;
+const POLLIN: i16 = 1;
+
+#[repr(C)]
+struct PollFd {
+    fd: i32,
+    events: i16,
+    revents: i16,
+}
+
+extern "C" {
+    fn madvise(address: *mut c_void, length: usize, advice: i32) -> i32;
+    fn poll(fds: *mut PollFd, count: u64, timeout_ms: i32) -> i32;
+}
+
+pub struct Idle {
+    ranges: [(usize, usize); 4],
+}
+
+impl Idle {
+    pub fn new() -> io::Result<Self> {
+        let mut maps = String::new();
+        std::fs::File::open("/proc/self/maps")?.read_to_string(&mut maps)?;
+        let mut ranges = [(0, 0); 4];
+        let files = maps.lines().filter_map(|line| {
+            let mut fields = line.split_whitespace();
+            let (range, permissions) = (fields.next()?, fields.next()?);
+            let path = fields.nth(3)?;
+            if !path.starts_with('/') || (permissions != "r-xp" && permissions != "r--p") {
+                return None;
+            }
+            let (start, end) = range.split_once('-')?;
+            Some((usize::from_str_radix(start, 16).ok()?, usize::from_str_radix(end, 16).ok()?))
+        });
+        for (slot, range) in ranges.iter_mut().zip(files) {
+            *slot = range;
+        }
+        Ok(Idle { ranges })
+    }
+
+    pub fn wait(&self, fd: i32, timeout_ms: i32) -> bool {
+        let mut fds = PollFd { fd, events: POLLIN, revents: 0 };
+        if unsafe { poll(&mut fds, 1, 100) } != 0 {
+            return true;
+        }
+        for &(start, end) in self.ranges.iter().filter(|range| range.1 > range.0) {
+            unsafe { madvise(start as *mut c_void, end - start, MADV_DONTNEED) };
+        }
+        unsafe { poll(&mut fds, 1, timeout_ms) != 0 }
+    }
+}

@@ -3402,6 +3402,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "zapzap-lite"
+version = "0.1.0"
+dependencies = [
+ "base64 0.22.1",
+ "libsqlite3-sys",
+ "rustls",
+ "serde_json",
+ "wacore",
+ "wacore-binary",
+ "waproto",
+ "webpki-roots",
+]
+
+[[package]]
 name = "zapzap-qr"
 version = "0.1.0"
 

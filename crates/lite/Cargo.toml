@@ -1,0 +1,15 @@
+[package]
+name = "zapzap-lite"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+wacore = { version = "0.7", default-features = false }
+wacore-binary = { version = "0.7", default-features = false }
+waproto = "0.7"
+libsqlite3-sys = { version = "0.37", features = ["bundled"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+webpki-roots = "1"
+serde_json = "1"
+base64 = "0.22"
