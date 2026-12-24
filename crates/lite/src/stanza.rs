@@ -1,3 +1,4 @@
+use std::time::Duration;
 use wacore::protocol::nack::NackReason;
 use wacore_binary::builder::NodeBuilder;
 use wacore_binary::{Jid, JidExt as _, Node, NodeRef};
@@ -77,6 +78,55 @@ pub fn pong(node: &NodeRef<'_>) -> Option<Node> {
     Some(copy(builder, node, &["id"]).build())
 }
 
+#[derive(Debug, PartialEq)]
+pub enum End {
+    Reconnect,
+    Unlinked,
+    Wait(Duration, &'static str),
+}
+
+const CROWDED: Duration = Duration::from_secs(60);
+const REPLACED: Duration = Duration::from_secs(5 * 60);
+const BANNED: Duration = Duration::from_secs(60 * 60);
+const LONGEST_BAN: u64 = 24 * 60 * 60;
+
+pub fn ending(node: &NodeRef<'_>) -> Option<End> {
+    let attribute = |key: &str| node.get_attr(key).map(|value| value.as_str());
+    if node.tag == "failure" {
+        return match attribute("reason").as_deref() {
+            Some("401" | "403" | "406") => Some(End::Unlinked),
+            Some("402") => {
+                let left = attribute("expire").and_then(|left| left.parse().ok());
+                let left = left.map_or(BANNED, |left: u64| {
+                    Duration::from_secs(left.clamp(CROWDED.as_secs(), LONGEST_BAN))
+                });
+                Some(End::Wait(
+                    left,
+                    "O WhatsApp bloqueou esta conta por um tempo.",
+                ))
+            }
+            _ => None,
+        };
+    }
+    if node.tag != "stream:error" {
+        return None;
+    }
+    let conflict = node.get_optional_child("conflict");
+    let conflict = conflict.and_then(|conflict| conflict.get_attr("type"));
+    let code = attribute("code");
+    let replaced = match &conflict {
+        Some(kind) => kind.as_str() == "replaced",
+        None => code.as_deref() == Some("409"),
+    };
+    Some(match code.as_deref() {
+        _ if replaced => End::Wait(REPLACED, "Esta conta foi aberta em outro lugar."),
+        _ if conflict.is_some() => End::Unlinked,
+        Some("401" | "516") => End::Unlinked,
+        Some("429") => End::Wait(CROWDED, "Sem conexão. Tentando de novo..."),
+        _ => End::Reconnect,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -154,5 +204,45 @@ mod tests {
         assert!(ping(&[], child()).is_some());
         assert!(ping(&[named, ("type", "result")], vec![]).is_none());
         assert!(ping(&[("type", "get")], vec![]).is_none());
+    }
+    #[test]
+    fn only_a_removed_device_loses_its_account() {
+        let end = |code: &str, conflict: Option<&str>| {
+            let inside = conflict.map(|kind| node("conflict", &[("type", kind)], vec![]));
+            let attrs = [("code", code)];
+            let attrs = if code.is_empty() { &[][..] } else { &attrs };
+            let error = node("stream:error", attrs, inside.into_iter().collect());
+            ending(&error.as_node_ref()).unwrap()
+        };
+        for (code, conflict) in [("409", None), ("", Some("replaced")), ("401", Some("replaced"))] {
+            assert!(matches!(end(code, conflict), End::Wait(REPLACED, _)), "{code}");
+        }
+        for (code, conflict) in [("401", None), ("516", None), ("", Some("device_removed"))] {
+            assert_eq!(end(code, conflict), End::Unlinked, "{code}");
+        }
+        for code in ["515", "503", ""] {
+            assert_eq!(end(code, None), End::Reconnect, "{code}");
+        }
+        assert!(matches!(end("429", None), End::Wait(CROWDED, _)));
+    }
+
+    #[test]
+    fn a_ban_is_waited_out() {
+        let end = |attrs: &[(&'static str, &str)]| {
+            ending(&node("failure", attrs, vec![]).as_node_ref())
+        };
+        let left = |expire| match end(&[("reason", "402"), ("expire", expire)]) {
+            Some(End::Wait(left, _)) => left.as_secs(),
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(left("7200"), 7200);
+        assert_eq!(left("0"), 60);
+        assert_eq!(left("99999999999"), LONGEST_BAN);
+        assert_eq!(left("?"), 3600);
+        assert_eq!(end(&[("reason", "401")]), Some(End::Unlinked));
+        assert_eq!(end(&[("reason", "503")]), None);
+        assert_eq!(end(&[("reason", "405")]), None);
+        assert_eq!(end(&[]), None);
+        assert_eq!(ending(&node("ib", &[], vec![]).as_node_ref()), None);
     }
 }

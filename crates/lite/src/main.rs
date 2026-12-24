@@ -21,6 +21,7 @@ use std::io::{self, Read};
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 use signal_store::{Database, SignalStore};
+use stanza::End;
 use wacore::iq::prekeys::PreKeyUploadSpec;
 use wacore::iq::spec::IqSpec;
 use wacore::libsignal::protocol::SignalProtocolError;
@@ -182,11 +183,6 @@ impl<'a> Session<'a> {
         *counter += 1;
         self.send_frame(&sealed, None)
     }
-}
-
-enum End {
-    Reconnect,
-    Unlinked,
 }
 
 fn save(store: &store::Store, device: &Device) -> Result<(), Failure> {
@@ -647,17 +643,8 @@ fn serve(mut session: Session<'_>, store: &store::Store, signal: &SignalStore, s
                 device.server_has_prekeys = false;
                 upload = Some(upload_keys(&mut session, signal, device)?);
             }
-            "stream:error" => {
-                return match attribute("code").as_deref() {
-                    Some("401" | "409" | "516") => Ok(End::Unlinked),
-                    _ => Ok(End::Reconnect),
-                }
-            }
-            "failure" => {
-                return match attribute("reason").as_deref() {
-                    Some("401" | "403" | "406") => Ok(End::Unlinked),
-                    reason => Err(format!("the server refused the connection: {}", reason.unwrap_or("?")).into()),
-                }
+            "stream:error" | "failure" => {
+                return stanza::ending(&node).ok_or_else(|| format!("the server refused the connection: {}", attribute("reason").unwrap_or_default()).into());
             }
             _ => {}
         }
@@ -753,6 +740,10 @@ fn run() -> Result<(), Failure> {
         ring(None, &mut screen, output)?;
         match attempt {
             Ok(End::Reconnect) => {}
+            Ok(End::Wait(time, reason)) => {
+                delay = time;
+                say(&["STATUS", reason]);
+            }
             Ok(End::Unlinked) => {
                 history.forget();
                 let output = calls.forget();
