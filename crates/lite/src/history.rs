@@ -44,6 +44,7 @@ const SILENCE: Duration = Duration::from_secs(30);
 const QUERY_TIMEOUT: Duration = Duration::from_secs(60);
 const BOOTSTRAP: u64 = 0;
 const STATUSES: u64 = 1;
+const ON_DEMAND: u64 = 6;
 const NO_NAME: &str = "-";
 
 pub trait Stream: Read + Write {}
@@ -61,6 +62,7 @@ pub enum Event {
     Named(Jid),
     Me(String),
     Synced { progress: u32 },
+    Older { request: String },
 }
 
 #[derive(Default)]
@@ -232,8 +234,8 @@ enum Part {
 impl Layer {
     fn inside(self, number: u32) -> Part {
         match (self, number) {
-            (Layer::Message, 3 | 7 | 9) => Part::Enter(Layer::Picture),
-            (Layer::Message, 6 | 8 | 26 | 66) => Part::Enter(Layer::Media),
+            (Layer::Message, 3 | 7 | 9 | 66) => Part::Enter(Layer::Picture),
+            (Layer::Message, 6 | 8 | 26) => Part::Enter(Layer::Media),
             (
                 Layer::Message,
                 37 | 40 | 53 | 55 | 58 | 59 | 62 | 67 | 74 | 85 | 87 | 90 | 91 | 92 | 93 | 95 | 96
@@ -429,6 +431,20 @@ struct Notice {
     kind: u64,
     progress: u32,
     inline: bool,
+    request: String,
+}
+
+impl Notice {
+    fn told(&self) -> Event {
+        match self.kind {
+            ON_DEMAND => Event::Older {
+                request: self.request.clone(),
+            },
+            _ => Event::Synced {
+                progress: self.progress,
+            },
+        }
+    }
 }
 
 struct Work {
@@ -693,19 +709,16 @@ impl History {
         match stage {
             Stage::Idle => Ok(Stage::Idle),
             Stage::Choose => self.choose(database, device, output),
-            Stage::Connect(work, host) => match Fetch::begin(
-                self.open,
-                &work.notice.download,
-                host,
-                &self.encrypted(),
-            ) {
-                Ok(Some(fetch)) => Ok(Stage::Fetch(work, host, fetch)),
-                Ok(None) => self.later(work, "no server could be reached"),
-                Err(error) => {
-                    eprintln!("cannot reach a history server: {error}");
-                    Ok(Stage::Connect(work, host + 1))
+            Stage::Connect(work, host) => {
+                match Fetch::begin(self.open, &work.notice.download, host, &self.encrypted()) {
+                    Ok(Some(fetch)) => Ok(Stage::Fetch(work, host, fetch)),
+                    Ok(None) => self.later(work, "no server could be reached"),
+                    Err(error) => {
+                        eprintln!("cannot reach a history server: {error}");
+                        Ok(Stage::Connect(work, host + 1))
+                    }
                 }
-            },
+            }
             Stage::Fetch(work, host, mut fetch) => match fetch.advance() {
                 Ok(true) => Ok(Stage::Decrypt(work)),
                 Ok(false) => Ok(Stage::Fetch(work, host, fetch)),
@@ -739,17 +752,13 @@ impl History {
                         }
                     }
                     Ok(true) => {
-                        output.events.push(Event::Synced {
-                            progress: work.notice.progress,
-                        });
+                        output.events.push(work.notice.told());
                         self.look = true;
                         self.finish(database, work)
                     }
                     Ok(false) => Ok(Stage::Read(work, reading)),
                     Err(Trouble::Io(error)) => {
-                        output.events.push(Event::Synced {
-                            progress: work.notice.progress,
-                        });
+                        output.events.push(work.notice.told());
                         self.drop(database, work, &error.to_string())
                     }
                     Err(Trouble::Storage(error)) => {
@@ -890,8 +899,8 @@ impl Fetch {
             return Ok(None);
         };
         let name = name.hostname.clone();
-        let requests = DownloadUtils::prepare_download_requests(download, &route)
-            .map_err(io::Error::other)?;
+        let requests =
+            DownloadUtils::prepare_download_requests(download, &route).map_err(io::Error::other)?;
         let url = &requests[host].url;
         let address = url
             .strip_prefix("https://")
@@ -1025,6 +1034,7 @@ fn read_notice(blob: Blob<'_>, inline: &std::path::Path) -> io::Result<Option<No
             2 => download.file_length = Some(field.value),
             6 => notice.kind = field.value,
             9 => notice.progress = field.value.min(100) as u32,
+            12 => notice.request = wire.text(&field)?,
             1 | 3 | 4 | 5 => {
                 wire.bytes(field.value, 4096, &mut bytes)?;
                 let value = std::mem::take(&mut bytes);
@@ -1810,6 +1820,30 @@ pub(crate) mod tests {
         assert_eq!(side.synced(), 2);
         assert_eq!(side.count(c"SELECT count(*) FROM messages"), 4);
         assert_eq!(side.count(c"SELECT count(*) FROM messages WHERE read=0"), 0);
+    }
+
+    #[test]
+    fn older_messages_come_without_starting_over() {
+        let mut side = Side::new();
+        let mut history = one_message();
+        history.sync_type = HistorySyncType::ON_DEMAND;
+        side.notify(
+            "H1",
+            wa::message::HistorySyncNotification {
+                sync_type: Some(wa::message::HistorySyncType::ON_DEMAND.into()),
+                initial_hist_bootstrap_inline_payload: Some(zip(&history.encode_to_vec()).into()),
+                peer_data_request_session_id: Some("R1".into()),
+                ..Default::default()
+            },
+        );
+        side.wake();
+        side.work();
+        assert_eq!(side.count(c"SELECT count(*) FROM messages"), 1);
+        assert_eq!(side.synced(), 0);
+        assert!(side.events.contains(&Event::Older {
+            request: "R1".into()
+        }));
+        assert_eq!(side.count(c"SELECT count(*) FROM peer_data"), 0);
     }
 
     fn one_message() -> wa::HistorySync {

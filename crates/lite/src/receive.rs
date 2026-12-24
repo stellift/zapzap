@@ -51,6 +51,7 @@ const SHOWN_REACTIONS: usize = 3;
 const RETRY_LIFETIME: u32 = 14 * 24 * 60 * 60;
 pub(crate) const ONLY_ON_PHONE: &str = "Mensagem disponível só no celular";
 pub(crate) const UNREADABLE: &str = "Não foi possível abrir esta mensagem";
+pub(crate) const DELETED: &str = "Esta mensagem foi apagada";
 pub(crate) const UNSUPPORTED: &str = "Mensagem não suportada";
 
 #[derive(Debug, Clone, PartialEq)]
@@ -209,7 +210,15 @@ pub(crate) fn react(
     }))
 }
 
-pub(crate) fn forget_reactions(database: &Database, chat: &Jid, id: &str) -> Result<()> {
+pub(crate) fn forget_content(database: &Database, chat: &Jid, id: &str) -> Result<()> {
+    forget_reactions(database, chat, id)?;
+    let connection = database.lock();
+    let mut statement = connection.prepare(c"DELETE FROM media WHERE id=?1")?;
+    statement.bind_text(1, id)?;
+    statement.step().map(|_| ())
+}
+
+fn forget_reactions(database: &Database, chat: &Jid, id: &str) -> Result<()> {
     let key = chat.to_string();
     let connection = database.lock();
     let mut statement = connection.prepare(c"DELETE FROM reactions WHERE chat=?1 AND id=?2")?;
@@ -524,12 +533,12 @@ impl Envelope<'_> {
                 }
             } else if protocol.r#type == Some(Type::REVOKE.into())
                 && self.change(
-                    c"DELETE FROM messages WHERE chat=?1 AND id=?2 AND sender=?3",
+                    c"UPDATE messages SET text=?4, reply='' WHERE chat=?1 AND id=?2 AND sender=?3 AND text<>?4",
                     id,
-                    None,
+                    Some(DELETED),
                 )?
             {
-                forget_reactions(self.signal.database(), &self.chat, id)?;
+                forget_content(self.signal.database(), &self.chat, id)?;
                 updates.push(Update::Revoked {
                     chat: self.chat.clone(),
                     id: id.into(),
@@ -790,16 +799,43 @@ pub(crate) fn text_of(message: &wa::Message) -> Option<Cow<'_, str>> {
     }
     let label = if base.image_message.is_set() {
         "Foto"
-    } else if base.video_message.is_set() {
+    } else if base.video_message.is_set() || base.ptv_message.is_set() {
         "Vídeo"
     } else if base.audio_message.is_set() {
         "Áudio"
     } else if base.sticker_message.is_set() {
         "Figurinha"
+    } else if base.location_message.is_set() || base.live_location_message.is_set() {
+        "Localização"
+    } else if base.contacts_array_message.is_set() {
+        "Contatos"
+    } else if let Some(contact) = base.contact_message.as_option() {
+        return Some(titled("Contato", contact.display_name.as_deref()));
+    } else if let Some(poll) = poll_of(base) {
+        return Some(titled("Enquete", poll.name.as_deref()));
     } else {
         return None;
     };
     Some(Cow::Borrowed(label))
+}
+
+fn titled(kind: &'static str, title: Option<&str>) -> Cow<'static, str> {
+    match title.map(str::trim).filter(|title| !title.is_empty()) {
+        Some(title) => Cow::Owned(format!("{kind}: {title}")),
+        None => Cow::Borrowed(kind),
+    }
+}
+
+fn poll_of(message: &wa::Message) -> Option<&wa::message::PollCreationMessage> {
+    [
+        message.poll_creation_message.as_option(),
+        message.poll_creation_message_v2.as_option(),
+        message.poll_creation_message_v3.as_option(),
+        message.poll_creation_message_v5.as_option(),
+    ]
+    .into_iter()
+    .flatten()
+    .next()
 }
 
 fn attribute<'a>(node: &'a NodeRef<'_>, key: &str) -> Option<Cow<'a, str>> {
@@ -1731,7 +1767,14 @@ mod tests {
         assert!(matches!(&edited[..], [Update::Edited { text, .. }] if text == "novo"));
         let revoked = send("A5", change(Type::REVOKE, "A1")).updates;
         assert!(matches!(&revoked[..], [Update::Revoked { id, .. }] if id == "A1"));
-        assert_eq!(me.number(c"SELECT count(*) FROM messages"), 1);
+        assert!(send("A6", change(Type::REVOKE, "A1")).updates.is_empty());
+        assert_eq!(me.number(c"SELECT count(*) FROM messages"), 2);
+        assert_eq!(
+            me.number(
+                c"SELECT count(*) FROM messages WHERE id='A1' AND text='Esta mensagem foi apagada'"
+            ),
+            1
+        );
     }
 
     #[test]
@@ -1795,5 +1838,52 @@ mod tests {
             .build();
         let received = me.get(&stanza(&alice(), "A1", &[], vec![participants]));
         assert_eq!(shown(&received).text, "oi");
+    }
+    #[test]
+    fn contacts_places_and_polls_say_what_they_are() {
+        let said = |message: wa::Message| text_of(&message).map(Cow::into_owned);
+        let contact = |name: &str| wa::Message {
+            contact_message: Some(wa::message::ContactMessage {
+                display_name: Some(name.into()),
+                ..Default::default()
+            })
+            .into(),
+            ..Default::default()
+        };
+        assert_eq!(said(contact("Bia")).as_deref(), Some("Contato: Bia"));
+        assert_eq!(said(contact(" ")).as_deref(), Some("Contato"));
+        let poll = wa::message::PollCreationMessage {
+            name: Some("Pizza?".into()),
+            ..Default::default()
+        };
+        let polls = [
+            wa::Message {
+                poll_creation_message: Some(poll.clone()).into(),
+                ..Default::default()
+            },
+            wa::Message {
+                poll_creation_message_v3: Some(poll).into(),
+                ..Default::default()
+            },
+        ];
+        for message in polls {
+            assert_eq!(said(message).as_deref(), Some("Enquete: Pizza?"));
+        }
+        let place = wa::Message {
+            location_message: Some(Default::default()).into(),
+            ..Default::default()
+        };
+        assert_eq!(said(place).as_deref(), Some("Localização"));
+        let round = wa::Message {
+            ptv_message: Some(wa::message::VideoMessage {
+                seconds: Some(75),
+                ..Default::default()
+            })
+            .into(),
+            ..Default::default()
+        };
+        assert_eq!(crate::media::media_of(&round).unwrap().label, "1:15");
+        assert_eq!(said(round).as_deref(), Some("Vídeo"));
+        assert_eq!(said(wa::Message::default()), None);
     }
 }

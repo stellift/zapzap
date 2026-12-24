@@ -31,7 +31,7 @@ pub fn media_of(message: &wa::Message) -> Option<Media> {
     if let Some(image) = base.image_message.as_option() {
         return Some(Media { kind: IMAGE, width: image.width.unwrap_or(0), height: image.height.unwrap_or(0), label: String::new(), caption: image.caption.clone().unwrap_or_default() });
     }
-    if let Some(video) = base.video_message.as_option() {
+    if let Some(video) = base.video_message.as_option().or_else(|| base.ptv_message.as_option()) {
         return Some(Media { kind: VIDEO, width: video.width.unwrap_or(0), height: video.height.unwrap_or(0), label: duration(video.seconds.unwrap_or(0)), caption: video.caption.clone().unwrap_or_default() });
     }
     if let Some(audio) = base.audio_message.as_option() {
@@ -53,7 +53,7 @@ pub fn thumbnail_of(message: &wa::Message) -> Option<&[u8]> {
         .image_message
         .as_option()
         .and_then(|m| m.jpeg_thumbnail.as_deref())
-        .or_else(|| base.video_message.as_option().and_then(|m| m.jpeg_thumbnail.as_deref()))
+        .or_else(|| base.video_message.as_option().or_else(|| base.ptv_message.as_option()).and_then(|m| m.jpeg_thumbnail.as_deref()))
         .or_else(|| base.document_message.as_option().and_then(|m| m.jpeg_thumbnail.as_deref()))?;
     (!bytes.is_empty()).then_some(bytes)
 }

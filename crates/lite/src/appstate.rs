@@ -585,6 +585,24 @@ fn write_patch(database: &Database, id: Vec<u8>) -> Attempt<(Vec<u8>, u64, Vec<S
 }
 
 fn ask_key(signal: &SignalStore, device: &Device, id: &[u8]) -> anyhow::Result<Option<Node>> {
+    let request = wa::message::AppStateSyncKeyRequest {
+        key_ids: vec![wa::message::AppStateSyncKeyId {
+            key_id: Some(id.to_vec()),
+        }],
+    };
+    let content = wa::message::ProtocolMessage {
+        r#type: Some(wa::message::protocol_message::Type::AppStateSyncKeyRequest),
+        app_state_sync_key_request: Some(request).into(),
+        ..Default::default()
+    };
+    Ok(tell_phone(signal, device, content)?.map(|(_, node)| node))
+}
+
+pub(crate) fn tell_phone(
+    signal: &SignalStore,
+    device: &Device,
+    content: wa::message::ProtocolMessage,
+) -> anyhow::Result<Option<(String, Node)>> {
     let database = signal.database();
     let Some(own) = &device.pn else {
         return Ok(None);
@@ -593,18 +611,8 @@ fn ask_key(signal: &SignalStore, device: &Device, id: &[u8]) -> anyhow::Result<O
     if !has_session(signal, &phone)? {
         return Ok(None);
     }
-    let request = wa::message::AppStateSyncKeyRequest {
-        key_ids: vec![wa::message::AppStateSyncKeyId {
-            key_id: Some(id.to_vec()),
-        }],
-    };
     let message = wa::Message {
-        protocol_message: Some(wa::message::ProtocolMessage {
-            r#type: Some(wa::message::protocol_message::Type::AppStateSyncKeyRequest),
-            app_state_sync_key_request: Some(request).into(),
-            ..Default::default()
-        })
-        .into(),
+        protocol_message: Some(content).into(),
         ..Default::default()
     };
     let name = RequestUtils::message_id_at(Some(own), now().into());
@@ -618,7 +626,7 @@ fn ask_key(signal: &SignalStore, device: &Device, id: &[u8]) -> anyhow::Result<O
             &name,
             device.account.as_deref(),
         ))?
-        .map(Some)
+        .map(|node| Some((name.to_string(), node)))
     })
 }
 

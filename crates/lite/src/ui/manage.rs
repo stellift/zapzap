@@ -1,6 +1,7 @@
 use super::{Screen, MAX_CHATS};
 use crate::appstate::{self, Event};
 use crate::history;
+use crate::older::Wanted;
 use std::ffi::CStr;
 use std::process::{Command, Stdio};
 use wacore::libsignal::protocol::error::Result;
@@ -8,16 +9,12 @@ use wacore_binary::Jid;
 use zapzap_core::contacts::ContactBook;
 use zapzap_core::link::{clock_at, contacts_reply, say, stamp_at};
 
-const OLDER_PAGE: usize = 16;
 const UI_CONTACTS: usize = 40;
 
 impl Screen {
-    pub fn older(&self, chat: usize, anchor: &str) -> Result<()> {
+    pub fn older(&self, chat: usize, anchor: &str) -> Result<bool> {
         let number = chat.to_string();
-        let Some(jid) = self.chats.get(chat) else {
-            say(&["PASTEND", &number, "0"]);
-            return Ok(());
-        };
+        let Some(jid) = self.chats.get(chat) else { return Ok(false) };
         let key = jid.to_string();
         let page = self.older_rows(&key, anchor)?;
         for row in &page {
@@ -30,7 +27,22 @@ impl Screen {
                 }
             }
         }
-        say(&["PASTEND", &number, if page.len() == OLDER_PAGE { "1" } else { "0" }]);
+        if !page.is_empty() {
+            say(&["PASTEND", &number, "1"]);
+        }
+        Ok(!page.is_empty())
+    }
+
+    pub fn no_older(&self, chat: usize) {
+        say(&["PASTEND", &chat.to_string(), "0"]);
+    }
+
+    pub fn older_arrived(&self, wanted: &Wanted) -> Result<()> {
+        if let Some(chat) = self.chats.iter().position(|known| *known == wanted.chat) {
+            if !self.older(chat, &wanted.anchor)? {
+                self.no_older(chat);
+            }
+        }
         Ok(())
     }
 

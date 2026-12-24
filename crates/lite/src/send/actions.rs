@@ -1,5 +1,5 @@
 use super::*;
-use crate::receive::{forget_reactions, react, reactions_of, Update, ME, SEEN, UNREAD};
+use crate::receive::{forget_content, react, reactions_of, Update, DELETED, ME, SEEN, UNREAD};
 use wa::message::protocol_message::Type;
 use wacore::iq::privacy::{PrivacyCategory, PrivacySettingsSpec, PrivacyValue};
 use wacore::proto_helpers::{build_quote_context_with_info, build_reaction_message, MessageExt};
@@ -190,7 +190,7 @@ pub(super) fn settle(
                 text: text.into(),
             })
         }
-        Action::Delete => remove(database, chat, &target)?,
+        Action::Delete => remove(database, chat, &target, true)?,
         Action::React => {
             let reaction = message.reaction_message.as_option();
             let emoji = reaction.and_then(|reaction| reaction.text.as_deref());
@@ -211,14 +211,21 @@ pub(super) fn settle(
     Ok(true)
 }
 
-fn remove(database: &Database, chat: &Jid, id: &str) -> Result<Option<Update>> {
+fn remove(database: &Database, chat: &Jid, id: &str, sent: bool) -> Result<Option<Update>> {
     let key = chat.to_string();
-    let removed = run(
-        database,
-        c"DELETE FROM messages WHERE chat=?1 AND id=?2 AND from_me=1",
-        &[Text(&key), Text(id)],
-    )?;
-    forget_reactions(database, chat, id)?;
+    let removed = match sent {
+        true => run(
+            database,
+            c"UPDATE messages SET text=?3, reply='' WHERE chat=?1 AND id=?2 AND from_me=1 AND text<>?3",
+            &[Text(&key), Text(id), Text(DELETED)],
+        )?,
+        false => run(
+            database,
+            c"DELETE FROM messages WHERE chat=?1 AND id=?2 AND from_me=1",
+            &[Text(&key), Text(id)],
+        )?,
+    };
+    forget_content(database, chat, id)?;
     run(
         database,
         c"DELETE FROM sent_messages WHERE id=?1",
@@ -321,13 +328,14 @@ impl Outbox {
             None => Action::Delete,
         };
         let failed = state_of(database, id)? == Some(FAILED.into());
-        let found = known(database, &chat, id)?.filter(|found| found.from_me);
+        let found =
+            known(database, &chat, id)?.filter(|found| found.from_me && found.text != DELETED);
         let empty = content
             .as_ref()
             .is_some_and(|content| content.conversation.as_deref() == Some(""));
         let mut output = Output::default();
         if failed && action == Action::Delete {
-            let removed = remove(database, &chat, id)?;
+            let removed = remove(database, &chat, id, false)?;
             output.events.extend(removed.map(Event::Screen));
             return Ok(output);
         }

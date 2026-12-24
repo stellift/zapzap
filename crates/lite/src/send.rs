@@ -2698,7 +2698,17 @@ pub(crate) mod tests {
             assert!(
                 matches!(&shown[..], [Update::Revoked { id: target, from_me: true, .. }] if *target == id)
             );
-            assert_eq!(world.count(c"SELECT count(*) FROM messages"), 0);
+            assert_eq!(
+                world
+                    .count(c"SELECT count(*) FROM messages WHERE text='Esta mensagem foi apagada'"),
+                1
+            );
+            let (signal, device) = (&world.me.signal, &world.me.device);
+            let output = world
+                .outbox
+                .edit(signal, device, &chat, &id, "três")
+                .unwrap();
+            assert!(matches!(&output.events[..], [Event::Refused { .. }]));
         }
     }
 

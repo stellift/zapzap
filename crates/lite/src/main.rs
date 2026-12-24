@@ -4,6 +4,7 @@ mod history;
 mod idle;
 mod media;
 mod net;
+mod older;
 mod prekeys;
 mod presence;
 mod receive;
@@ -287,7 +288,6 @@ fn command(signal: &SignalStore, device: &Device, screen: &mut ui::Screen, outbo
             }
             Default::default()
         }
-        Some(Command::Older { chat, id }) => shown(screen.older(chat, &id)),
         Some(Command::Contacts { query }) => shown(screen.contacts(&query)),
         Some(Command::OpenChat { name }) => shown(screen.open_chat(&name, device.pn.as_ref())),
         Some(Command::ClearChat { chat }) => shown(screen.clear(chat, false)),
@@ -323,13 +323,18 @@ fn pause(input: &mut idle::Input, idle: &idle::Idle, time: Duration, mut handle:
     }
 }
 
-fn synced(session: &mut Session<'_>, store: &store::Store, screen: &mut ui::Screen, device: &mut Device, output: history::Output) -> Result<(), Failure> {
+fn synced(session: &mut Session<'_>, store: &store::Store, screen: &mut ui::Screen, device: &mut Device, older: &mut older::Older, output: history::Output) -> Result<(), Failure> {
     for node in &output.nodes {
         session.send_node(node)?;
     }
     for event in output.events {
         match event {
             history::Event::Synced { .. } => screen.load()?,
+            history::Event::Older { request } => {
+                if let Some(wanted) = older.arrived(&request) {
+                    screen.older_arrived(&wanted)?;
+                }
+            }
             history::Event::Named(jid) => screen.refresh(&jid)?,
             history::Event::Me(name) => {
                 if device.push_name != name {
@@ -364,6 +369,30 @@ fn setting(signal: &SignalStore, device: &Device, screen: &ui::Screen, settings:
         eprintln!("cannot do that: {error}");
         Default::default()
     }))
+}
+
+fn past(signal: &SignalStore, device: &Device, screen: &ui::Screen, older: &mut older::Older, line: &str) -> Option<Option<Node>> {
+    let Some(Command::Older { chat, id }) = parse_command(line) else { return None };
+    let asked = (|| {
+        if screen.older(chat, &id)? {
+            return Ok(older::Answer::Waiting);
+        }
+        screen.chat(chat).map_or(Ok(older::Answer::Nothing), |jid| older.ask(signal, device, &jid, &id))
+    })();
+    Some(match asked {
+        Ok(older::Answer::Asked(node)) => Some(node),
+        Ok(older::Answer::Waiting) => None,
+        Ok(older::Answer::Nothing) => {
+            screen.no_older(chat);
+            None
+        }
+        Err(error) => {
+            let error: SignalProtocolError = error;
+            eprintln!("cannot show older messages: {error}");
+            screen.no_older(chat);
+            None
+        }
+    })
 }
 
 fn ring(session: Option<&mut Session<'_>>, screen: &mut ui::Screen, output: calls::Output) -> Result<(), Failure> {
@@ -419,7 +448,7 @@ fn upload_keys(session: &mut Session<'_>, signal: &SignalStore, device: &Device)
     Ok(spec)
 }
 
-fn serve(mut session: Session<'_>, store: &store::Store, signal: &SignalStore, screen: &mut ui::Screen, outbox: &mut send::Outbox, device: &mut Device, delay: &mut Duration, history: &mut history::History, calls: &mut calls::Calls, settings: &mut appstate::AppState) -> Result<End, Failure> {
+fn serve(mut session: Session<'_>, store: &store::Store, signal: &SignalStore, screen: &mut ui::Screen, outbox: &mut send::Outbox, device: &mut Device, delay: &mut Duration, history: &mut history::History, calls: &mut calls::Calls, settings: &mut appstate::AppState, older: &mut older::Older) -> Result<End, Failure> {
     let mut upload: Option<PreKeyUploadSpec> = None;
     let mut references: VecDeque<String> = VecDeque::new();
     let mut rotate: Option<Instant> = None;
@@ -434,6 +463,12 @@ fn serve(mut session: Session<'_>, store: &store::Store, signal: &SignalStore, s
                 followed(&mut session, screen, output)?;
                 continue;
             }
+            if let Some(node) = past(signal, device, screen, older, &line) {
+                if let Some(node) = node {
+                    session.send_node(&node)?;
+                }
+                continue;
+            }
             let output = command(signal, device, screen, outbox, &line);
             deliver(&mut session, screen, output)?;
         }
@@ -442,13 +477,16 @@ fn serve(mut session: Session<'_>, store: &store::Store, signal: &SignalStore, s
             deliver(&mut session, screen, output)?;
         }
         let output = history.step(signal, device)?;
-        synced(&mut session, store, screen, device, output)?;
+        synced(&mut session, store, screen, device, older, output)?;
+        while let Some(wanted) = older.expired() {
+            screen.older_arrived(&wanted)?;
+        }
         let output = settings.step(signal, device)?;
         followed(&mut session, screen, output)?;
         let output = calls.step();
         ring(Some(&mut session), screen, output)?;
         session.others = [history.descriptor().or(settings.descriptor()).unwrap_or(-1), calls.descriptor().unwrap_or(-1)];
-        let deadline = [rotate, outbox.deadline(), history.deadline(), calls.deadline(), settings.deadline()].into_iter().flatten().min();
+        let deadline = [rotate, outbox.deadline(), history.deadline(), calls.deadline(), settings.deadline(), older.deadline()].into_iter().flatten().min();
         let Some(data) = session.next_node(deadline)? else {
             if rotate.is_none_or(|at| Instant::now() < at) {
                 continue;
@@ -524,6 +562,7 @@ fn serve(mut session: Session<'_>, store: &store::Store, signal: &SignalStore, s
                 if device.pn.is_some() {
                     history.connected();
                     settings.connected();
+                    older.connected();
                 }
                 let output = calls.connected();
                 ring(Some(&mut session), screen, output)?;
@@ -587,7 +626,7 @@ fn serve(mut session: Session<'_>, store: &store::Store, signal: &SignalStore, s
         }
         if matches!(node.tag.as_ref(), "message" | "iq" | "notification") {
             let output = history.handle(signal, &node)?;
-            synced(&mut session, store, screen, device, output)?;
+            synced(&mut session, store, screen, device, older, output)?;
             let output = settings.handle(signal, &node)?;
             followed(&mut session, screen, output)?;
         }
@@ -622,6 +661,7 @@ fn run() -> Result<(), Failure> {
     let mut history = history::History::new(directory.clone(), net::open_media);
     let mut calls = calls::Calls::new(calls::program());
     let mut settings = appstate::AppState::new(directory.clone(), net::open_media);
+    let mut older = older::Older::default();
     if device.pn.is_some() {
         screen.load()?;
         if !device.push_name.is_empty() {
@@ -645,11 +685,12 @@ fn run() -> Result<(), Failure> {
                 versioned = true;
             }
             let session = Session::open(&device, &mut input)?;
-            serve(session, &store, &signal, &mut screen, &mut outbox, &mut device, &mut delay, &mut history, &mut calls, &mut settings)
+            serve(session, &store, &signal, &mut screen, &mut outbox, &mut device, &mut delay, &mut history, &mut calls, &mut settings, &mut older)
         })();
         outbox.disconnected();
         history.disconnected();
         settings.disconnected();
+        older.disconnected();
         let output = calls.disconnected();
         ring(None, &mut screen, output)?;
         match attempt {
@@ -690,7 +731,9 @@ fn run() -> Result<(), Failure> {
                             }
                         }
                         None => {
-                            command(&signal, &device, &mut screen, &mut outbox, line);
+                            if past(&signal, &device, &screen, &mut older, line).is_none() {
+                                command(&signal, &device, &mut screen, &mut outbox, line);
+                            }
                         }
                     },
                 },
