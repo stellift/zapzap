@@ -3408,6 +3408,7 @@ dependencies = [
  "anyhow",
  "async-trait",
  "base64 0.22.1",
+ "jpeg-decoder",
  "libsqlite3-sys",
  "rand 0.10.2",
  "rustls",

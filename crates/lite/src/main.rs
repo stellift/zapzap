@@ -1,4 +1,5 @@
 mod idle;
+mod media;
 mod net;
 mod prekeys;
 mod presence;
@@ -269,6 +270,12 @@ fn command(signal: &SignalStore, device: &Device, screen: &mut ui::Screen, outbo
             let Some(to) = screen.chat(chat) else { return Default::default() };
             done(outbox.react(signal, device, &to, &id, &emoji))
         }
+        Some(Command::Thumb { chat, id }) => {
+            if let Err(error) = screen.thumbnail(chat, &id) {
+                eprintln!("cannot show a preview: {error}");
+            }
+            Default::default()
+        }
         Some(Command::MarkRead { chat }) => {
             let Some(to) = screen.chat(chat) else { return Default::default() };
             done(outbox.read(signal, device, &to))
@@ -458,6 +465,7 @@ fn run() -> Result<(), Failure> {
     let store = store::Store::open(&database)?;
     let mut device = load_device(&store)?;
     receive::create_tables(&database)?;
+    database.lock().execute(media::SCHEMA)?;
     send::create_tables(&database)?;
     let mut screen = ui::Screen::new(&database)?;
     let mut outbox = send::Outbox::new();

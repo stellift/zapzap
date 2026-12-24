@@ -1767,6 +1767,7 @@ mod tests {
             let database = Database::open(&path).unwrap();
             receive::create_tables(&database).unwrap();
             create_tables(&database).unwrap();
+            database.lock().execute(crate::media::SCHEMA).unwrap();
             let mut device = Device::new();
             device.pn = Some(Jid::pn(pn).with_device(id));
             device.lid = Some(Jid::lid(lid).with_device(id));

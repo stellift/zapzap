@@ -1,3 +1,4 @@
+use crate::media;
 use crate::receive::{self, Incoming, Update};
 use crate::send::Progress;
 use crate::signal_store::Database;
@@ -75,7 +76,7 @@ impl Screen {
             for message in messages.iter().take(SHOWN_MESSAGES).rev() {
                 let fields: Vec<&str> = message.splitn(6, '\u{1f}').collect();
                 let [sender, id, ts, from_me, reply, text] = fields[..] else { continue };
-                say(&["MSG", &index, from_me, "0", &stamp_at(ts.parse().unwrap_or(0)), id, reply, text]);
+                self.message(&index, from_me, ts.parse().unwrap_or(0), id, reply, text)?;
                 let (mine, counts) = receive::reactions_of(&self.database, &jid, id)?;
                 if !counts.is_empty() {
                     say(&["REACTIONS", &index, id, &mine, &counts]);
@@ -89,6 +90,30 @@ impl Screen {
             self.count(&jid, &clock_at(ts.parse().unwrap_or(0)))?;
         }
         say(&["OPEN"]);
+        Ok(())
+    }
+
+    fn message(&self, index: &str, from_me: &str, ts: i64, id: &str, reply: &str, text: &str) -> Result<()> {
+        let media = media::of(&self.database, id)?;
+        let text = media.as_ref().map_or(text, |media| &media.caption);
+        say(&["MSG", index, from_me, "0", &stamp_at(ts), id, reply, text]);
+        if let Some(media) = media {
+            say(&["MEDIA", index, id, &media.kind.to_string(), &media.width.to_string(), &media.height.to_string(), &media.label]);
+        }
+        Ok(())
+    }
+
+    pub fn thumbnail(&self, chat: usize, id: &str) -> Result<()> {
+        let number = chat.to_string();
+        let Some((width, height, pixels)) = media::thumbnail(&self.database, id)? else {
+            say(&["THUMBFAIL", &number, id]);
+            return Ok(());
+        };
+        say(&["THUMB", &number, id, &width.to_string(), &height.to_string()]);
+        for (row, bytes) in pixels.chunks(width * 2).enumerate() {
+            let hex: String = bytes.iter().map(|byte| format!("{byte:02x}")).collect();
+            say(&["THUMBROW", &number, id, &row.to_string(), &hex]);
+        }
         Ok(())
     }
 
@@ -165,7 +190,7 @@ impl Screen {
             return self.load();
         }
         let index = self.add(&message.chat, &clock_at(message.ts))?.to_string();
-        say(&["MSG", &index, if message.from_me { "1" } else { "0" }, "0", &stamp_at(message.ts), &message.id, &message.reply, &message.text]);
+        self.message(&index, if message.from_me { "1" } else { "0" }, message.ts, &message.id, &message.reply, &message.text)?;
         if message.is_group && !message.from_me {
             say(&["WHO", &index, &message.id, &self.name_of(&message.sender)?]);
         }

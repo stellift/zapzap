@@ -540,6 +540,7 @@ impl Envelope<'_> {
             return Ok(());
         }
         let text = text_of(message).unwrap_or(Cow::Borrowed(UNSUPPORTED));
+        crate::media::keep(self.signal.database(), &self.info.id, message)?;
         self.insert(&text, replied_id(base), updates)
     }
 
@@ -1119,6 +1120,7 @@ mod tests {
             ));
             let database = Database::open(&path).unwrap();
             create_tables(&database).unwrap();
+            database.lock().execute(crate::media::SCHEMA).unwrap();
             let mut device = Device::new();
             device.pn = Some(jid(pn));
             device.lid = Some(jid(lid));
