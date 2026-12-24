@@ -1,0 +1,154 @@
+use super::{Screen, MAX_CHATS};
+use crate::history;
+use std::ffi::CStr;
+use std::process::{Command, Stdio};
+use wacore::libsignal::protocol::error::Result;
+use wacore_binary::Jid;
+use zapzap_core::contacts::ContactBook;
+use zapzap_core::link::{clock_at, contacts_reply, say, stamp_at};
+
+const OLDER_PAGE: usize = 16;
+const UI_CONTACTS: usize = 40;
+
+impl Screen {
+    pub fn older(&self, chat: usize, anchor: &str) -> Result<()> {
+        let number = chat.to_string();
+        let Some(jid) = self.chats.get(chat) else {
+            say(&["PASTEND", &number, "0"]);
+            return Ok(());
+        };
+        let key = jid.to_string();
+        let page = self.older_rows(&key, anchor)?;
+        for row in &page {
+            let fields: Vec<&str> = row.splitn(6, '\u{1f}').collect();
+            let [sender, id, ts, from_me, reply, text] = fields[..] else { continue };
+            self.line("PAST", &number, from_me, ts.parse().unwrap_or(0), id, reply, text)?;
+            if from_me == "0" && key.ends_with("@g.us") {
+                if let Ok(sender) = sender.parse::<Jid>() {
+                    say(&["WHO", &number, id, &self.name_of(&sender)?]);
+                }
+            }
+        }
+        say(&["PASTEND", &number, if page.len() == OLDER_PAGE { "1" } else { "0" }]);
+        Ok(())
+    }
+
+    fn older_rows(&self, chat: &str, anchor: &str) -> Result<Vec<String>> {
+        let connection = self.database.lock();
+        let mut statement = connection.prepare(c"SELECT m.sender || char(31) || m.id || char(31) || m.ts || char(31) || m.from_me || char(31) || m.reply || char(31) || m.text FROM messages m, (SELECT ts, id FROM messages WHERE chat=?1 AND id=?2 LIMIT 1) a WHERE m.chat=?1 AND (m.ts<a.ts OR (m.ts=a.ts AND m.id<a.id)) ORDER BY m.ts DESC, m.id DESC LIMIT 16")?;
+        statement.bind_text(1, chat)?;
+        statement.bind_text(2, anchor)?;
+        let mut rows = Vec::new();
+        while statement.step()? {
+            rows.push(String::from_utf8_lossy(statement.blob()).into_owned());
+        }
+        Ok(rows)
+    }
+
+    fn book(&self) -> Result<ContactBook> {
+        let mut book = ContactBook::new();
+        for row in self.rows(c"SELECT jid || char(31) || name FROM names ORDER BY rank DESC", None)? {
+            if let Some((jid, name)) = row.split_once('\u{1f}') {
+                book.insert_with_id(name, Some(jid));
+            }
+        }
+        Ok(book)
+    }
+
+    pub fn contacts(&self, query: &str) -> Result<()> {
+        let book = self.book()?;
+        for line in contacts_reply(&book.search(query, UI_CONTACTS)) {
+            say(&line.iter().map(String::as_str).collect::<Vec<_>>());
+        }
+        Ok(())
+    }
+
+    pub fn open_chat(&mut self, name: &str, own: Option<&Jid>) -> Result<()> {
+        let number = name.len() >= 8 && name.bytes().all(|byte| byte.is_ascii_digit());
+        let jid = if name.is_empty() {
+            own.map(Jid::to_non_ad)
+        } else if number {
+            Some(Jid::pn(name))
+        } else {
+            self.book()?.id_of(name).and_then(|id| id.parse().ok())
+        };
+        let Some(jid) = jid else {
+            say(&["STATUS", "Não foi possível abrir a conversa."]);
+            return Ok(());
+        };
+        let jid = crate::receive::resolve(&self.database, &jid)?;
+        if name.is_empty() {
+            history::remember(&self.database, &jid, "Você", history::SAVED)?;
+        }
+        if !self.chats.contains(&jid) && self.chats.len() >= MAX_CHATS {
+            say(&["STATUS", "Há conversas demais abertas."]);
+            return Ok(());
+        }
+        let known = self.chats.contains(&jid);
+        let index = self.add(&jid, "")?;
+        if known {
+            self.restore(index)?;
+        }
+        say(&["SHOWCHAT", &index.to_string()]);
+        Ok(())
+    }
+
+    pub(super) fn restore(&mut self, index: usize) -> Result<()> {
+        if let Some(place) = self.removed.iter().position(|&gone| gone == index) {
+            self.removed.remove(place);
+            let jid = self.chats[index].clone();
+            say(&["CHAT", &index.to_string(), "0", "", &self.name_of(&jid)?, ""]);
+        }
+        Ok(())
+    }
+
+    fn erase(&self, sql: &CStr, chat: &str) -> Result<()> {
+        let connection = self.database.lock();
+        let mut statement = connection.prepare(sql)?;
+        statement.bind_text(1, chat)?;
+        statement.step().map(|_| ())
+    }
+
+    pub fn clear(&mut self, chat: usize, delete: bool) -> Result<()> {
+        let Some(key) = self.chats.get(chat).map(Jid::to_string) else { return Ok(()) };
+        self.erase(c"DELETE FROM reactions WHERE chat=?1", &key)?;
+        self.erase(c"DELETE FROM messages WHERE chat=?1", &key)?;
+        if delete && !self.removed.contains(&chat) {
+            self.removed.push(chat);
+        }
+        Ok(())
+    }
+
+    pub fn notify(&self, chat: usize) -> Result<()> {
+        let Some(jid) = self.chats.get(chat) else { return Ok(()) };
+        let last = self.rows(c"SELECT text FROM messages WHERE chat=?1 AND from_me=0 ORDER BY ts DESC, id DESC LIMIT 1", Some(&jid.to_string()))?.pop();
+        let Some(text) = last else { return Ok(()) };
+        let body = text.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;");
+        let _ = Command::new("notify-send")
+            .args(["--app-name=ZapZap", "--", self.name_of(jid)?.as_str(), body.as_str()])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .spawn();
+        Ok(())
+    }
+
+    pub(super) fn last_time(&self, chat: &Jid) -> Result<String> {
+        let last = self.rows(c"SELECT max(ts) FROM messages WHERE chat=?1", Some(&chat.to_string()))?.pop();
+        Ok(clock_at(last.and_then(|ts| ts.parse().ok()).unwrap_or(0)))
+    }
+
+    pub(super) fn line(&self, kind: &str, index: &str, from_me: &str, ts: i64, id: &str, reply: &str, text: &str) -> Result<()> {
+        let media = crate::media::of(&self.database, id)?;
+        let text = media.as_ref().map_or(text, |media| &media.caption);
+        say(&[kind, index, from_me, "0", &stamp_at(ts), id, reply, text]);
+        if let Some(media) = media {
+            say(&["MEDIA", index, id, &media.kind.to_string(), &media.width.to_string(), &media.height.to_string(), &media.label]);
+        }
+        let Some(jid) = index.parse::<usize>().ok().and_then(|index| self.chats.get(index)) else { return Ok(()) };
+        let (mine, counts) = crate::receive::reactions_of(&self.database, jid, id)?;
+        if !counts.is_empty() {
+            say(&["REACTIONS", index, id, &mine, &counts]);
+        }
+        Ok(())
+    }
+}

@@ -253,6 +253,10 @@ fn done(result: Result<send::Output, SignalProtocolError>) -> send::Output {
     })
 }
 
+fn shown(result: Result<(), SignalProtocolError>) -> send::Output {
+    done(result.map(|()| Default::default()))
+}
+
 fn command(signal: &SignalStore, device: &Device, screen: &mut ui::Screen, outbox: &mut send::Outbox, line: &str) -> send::Output {
     match parse_command(line) {
         Some(Command::Send { chat, text }) => {
@@ -279,6 +283,16 @@ fn command(signal: &SignalStore, device: &Device, screen: &mut ui::Screen, outbo
             if let Err(error) = screen.thumbnail(chat, &id) {
                 eprintln!("cannot show a preview: {error}");
             }
+            Default::default()
+        }
+        Some(Command::Older { chat, id }) => shown(screen.older(chat, &id)),
+        Some(Command::Contacts { query }) => shown(screen.contacts(&query)),
+        Some(Command::OpenChat { name }) => shown(screen.open_chat(&name, device.pn.as_ref())),
+        Some(Command::ClearChat { chat }) => shown(screen.clear(chat, false)),
+        Some(Command::DeleteChat { chat }) => shown(screen.clear(chat, true)),
+        Some(Command::Notify { chat }) => shown(screen.notify(chat)),
+        Some(Command::Star { .. }) => {
+            say(&["STATUS", "Este motor ainda não favorita mensagens."]);
             Default::default()
         }
         Some(Command::MarkRead { chat }) => {
@@ -554,7 +568,15 @@ fn run() -> Result<(), Failure> {
     }
 }
 
+extern "C" {
+    fn signal(number: i32, handler: usize) -> usize;
+}
+
+const SIGCHLD: i32 = 17;
+const SIG_IGN: usize = 1;
+
 fn main() {
+    unsafe { signal(SIGCHLD, SIG_IGN) };
     if let Err(error) = run() {
         eprintln!("{error}");
         say(&["NOTICE", "A conexão com o WhatsApp caiu."]);

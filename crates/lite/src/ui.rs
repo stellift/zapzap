@@ -6,7 +6,9 @@ use crate::signal_store::Database;
 use std::ffi::CStr;
 use wacore::libsignal::protocol::error::Result;
 use wacore_binary::Jid;
-use zapzap_core::link::{clock_at, say, stamp_at};
+use zapzap_core::link::{clock_at, say};
+
+mod manage;
 
 const SHOWN_CHATS: usize = 40;
 const MAX_CHATS: usize = 48;
@@ -15,11 +17,12 @@ const SHOWN_MESSAGES: usize = 8;
 pub struct Screen {
     database: Database,
     chats: Vec<Jid>,
+    removed: Vec<usize>,
 }
 
 impl Screen {
     pub fn new(database: &Database) -> Result<Self> {
-        Ok(Screen { database: database.clone(), chats: Vec::new() })
+        Ok(Screen { database: database.clone(), chats: Vec::new(), removed: Vec::new() })
     }
 
     fn rows(&self, sql: &CStr, key: Option<&str>) -> Result<Vec<String>> {
@@ -58,20 +61,17 @@ impl Screen {
     pub fn load(&mut self) -> Result<()> {
         say(&["RESET"]);
         self.chats.clear();
+        self.removed.clear();
         let recent = self.rows(c"SELECT chat || char(31) || max(ts) FROM messages GROUP BY chat ORDER BY max(ts) DESC LIMIT 40", None)?;
         for row in recent.iter().take(SHOWN_CHATS) {
             let Some((chat, ts)) = row.split_once('\u{1f}') else { continue };
             let Ok(jid) = chat.parse::<Jid>() else { continue };
             let index = self.add(&jid, &clock_at(ts.parse().unwrap_or(0)))?.to_string();
-            let messages = self.rows(c"SELECT sender || char(31) || id || char(31) || ts || char(31) || from_me || char(31) || reply || char(31) || text FROM messages WHERE chat=?1 ORDER BY ts DESC LIMIT 8", Some(chat))?;
+            let messages = self.rows(c"SELECT sender || char(31) || id || char(31) || ts || char(31) || from_me || char(31) || reply || char(31) || text FROM messages WHERE chat=?1 ORDER BY ts DESC, id DESC LIMIT 8", Some(chat))?;
             for message in messages.iter().take(SHOWN_MESSAGES).rev() {
                 let fields: Vec<&str> = message.splitn(6, '\u{1f}').collect();
                 let [sender, id, ts, from_me, reply, text] = fields[..] else { continue };
-                self.message(&index, from_me, ts.parse().unwrap_or(0), id, reply, text)?;
-                let (mine, counts) = receive::reactions_of(&self.database, &jid, id)?;
-                if !counts.is_empty() {
-                    say(&["REACTIONS", &index, id, &mine, &counts]);
-                }
+                self.line("MSG", &index, from_me, ts.parse().unwrap_or(0), id, reply, text)?;
                 if from_me == "0" && chat.ends_with("@g.us") {
                     if let Ok(sender) = sender.parse::<Jid>() {
                         say(&["WHO", &index, id, &self.name_of(&sender)?]);
@@ -85,18 +85,8 @@ impl Screen {
     }
 
     pub fn refresh(&self, chat: &Jid) -> Result<()> {
-        let last = self.rows(c"SELECT max(ts) FROM messages WHERE chat=?1", Some(&chat.to_string()))?.pop();
-        self.count(chat, &clock_at(last.and_then(|ts| ts.parse().ok()).unwrap_or(0)))
-    }
-
-    fn message(&self, index: &str, from_me: &str, ts: i64, id: &str, reply: &str, text: &str) -> Result<()> {
-        let media = media::of(&self.database, id)?;
-        let text = media.as_ref().map_or(text, |media| &media.caption);
-        say(&["MSG", index, from_me, "0", &stamp_at(ts), id, reply, text]);
-        if let Some(media) = media {
-            say(&["MEDIA", index, id, &media.kind.to_string(), &media.width.to_string(), &media.height.to_string(), &media.label]);
-        }
-        Ok(())
+        let time = self.last_time(chat)?;
+        self.count(chat, &time)
     }
 
     pub fn thumbnail(&self, chat: usize, id: &str) -> Result<()> {
@@ -182,8 +172,10 @@ impl Screen {
         if !self.chats.contains(&message.chat) && self.chats.len() >= MAX_CHATS {
             return self.load();
         }
-        let index = self.add(&message.chat, &clock_at(message.ts))?.to_string();
-        self.message(&index, if message.from_me { "1" } else { "0" }, message.ts, &message.id, &message.reply, &message.text)?;
+        let index = self.add(&message.chat, &clock_at(message.ts))?;
+        self.restore(index)?;
+        let index = index.to_string();
+        self.line("MSG", &index, if message.from_me { "1" } else { "0" }, message.ts, &message.id, &message.reply, &message.text)?;
         if message.is_group && !message.from_me {
             say(&["WHO", &index, &message.id, &self.name_of(&message.sender)?]);
         }
