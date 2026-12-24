@@ -2,7 +2,6 @@ use super::{Screen, MAX_CHATS};
 use crate::appstate::{self, Event};
 use crate::history;
 use crate::older::Wanted;
-use std::ffi::CStr;
 use std::process::{Command, Stdio};
 use wacore::libsignal::protocol::error::Result;
 use wacore_binary::Jid;
@@ -17,20 +16,25 @@ impl Screen {
         let Some(jid) = self.chats.get(chat) else { return Ok(false) };
         let key = jid.to_string();
         let page = self.older_rows(&key, anchor)?;
-        for row in &page {
-            let fields: Vec<&str> = row.splitn(6, '\u{1f}').collect();
-            let [sender, id, ts, from_me, reply, text] = fields[..] else { continue };
-            self.line("PAST", &number, from_me, ts.parse().unwrap_or(0), id, reply, text)?;
-            if from_me == "0" && key.ends_with("@g.us") {
-                if let Ok(sender) = sender.parse::<Jid>() {
-                    say(&["WHO", &number, id, &self.name_of(&sender)?]);
-                }
-            }
-        }
+        self.past(&number, &key, &page)?;
         if !page.is_empty() {
             say(&["PASTEND", &number, "1"]);
         }
         Ok(!page.is_empty())
+    }
+
+    fn past(&self, number: &str, key: &str, page: &[String]) -> Result<()> {
+        for row in page {
+            let fields: Vec<&str> = row.splitn(6, '\u{1f}').collect();
+            let [sender, id, ts, from_me, reply, text] = fields[..] else { continue };
+            self.line("PAST", number, from_me, ts.parse().unwrap_or(0), id, reply, text)?;
+            if from_me == "0" && key.ends_with("@g.us") {
+                if let Ok(sender) = sender.parse::<Jid>() {
+                    say(&["WHO", number, id, &self.name_of(&sender)?]);
+                }
+            }
+        }
+        Ok(())
     }
 
     pub fn no_older(&self, chat: usize) {
@@ -131,21 +135,29 @@ impl Screen {
         Ok(())
     }
 
-    fn erase(&self, sql: &CStr, chat: &str) -> Result<()> {
-        let connection = self.database.lock();
-        let mut statement = connection.prepare(sql)?;
-        statement.bind_text(1, chat)?;
-        statement.step().map(|_| ())
+    fn gone(&mut self, jid: &Jid) {
+        let Some(index) = self.chats.iter().position(|known| known == jid) else { return };
+        if !self.removed.contains(&index) {
+            self.removed.push(index);
+        }
+        say(&["GONE", &index.to_string()]);
     }
 
-    pub fn clear(&mut self, chat: usize, delete: bool) -> Result<()> {
-        let Some(key) = self.chats.get(chat).map(Jid::to_string) else { return Ok(()) };
-        self.erase(c"DELETE FROM reactions WHERE chat=?1", &key)?;
-        self.erase(c"DELETE FROM messages WHERE chat=?1", &key)?;
-        if delete && !self.removed.contains(&chat) {
-            self.removed.push(chat);
+    fn redraw(&mut self, jid: &Jid) -> Result<()> {
+        let known = self.chats.iter().position(|known| known == jid);
+        if known.is_none() && self.chats.len() >= MAX_CHATS {
+            return Ok(());
         }
-        Ok(())
+        let index = known.map_or_else(|| self.add(jid, ""), Ok)?;
+        self.removed.retain(|&gone| gone != index);
+        let (number, key) = (index.to_string(), jid.to_string());
+        say(&["FORGET", &number]);
+        self.refresh(jid)?;
+        if appstate::muted(&self.database, jid)? {
+            say(&["MUTED", &number, "1"]);
+        }
+        let page = self.rows(c"SELECT sender || char(31) || id || char(31) || ts || char(31) || from_me || char(31) || reply || char(31) || text FROM messages WHERE chat=?1 ORDER BY ts DESC, id DESC LIMIT 8", Some(&key))?;
+        self.past(&number, &key, &page)
     }
 
     pub fn notify(&self, chat: usize) -> Result<()> {
@@ -167,6 +179,9 @@ impl Screen {
     pub fn follow(&mut self, event: Event) -> Result<()> {
         match event {
             Event::Loaded => self.load()?,
+            Event::Named(chat) | Event::Read(chat) => self.refresh(&chat)?,
+            Event::Redraw(chat) => self.redraw(&chat)?,
+            Event::Gone(chat) => self.gone(&chat),
             Event::Starred { chat, id, starred } => {
                 if let Some(index) = self.chats.iter().position(|known| *known == chat) {
                     say(&["STARRED", &index.to_string(), &id, if starred { "1" } else { "0" }]);

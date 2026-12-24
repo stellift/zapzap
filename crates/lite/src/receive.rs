@@ -36,6 +36,7 @@ CREATE TABLE IF NOT EXISTS retries(chat TEXT NOT NULL, id TEXT NOT NULL, sender 
 CREATE TABLE IF NOT EXISTS peer_data(id TEXT PRIMARY KEY NOT NULL, message BLOB NOT NULL);
 CREATE TABLE IF NOT EXISTS reactions(chat TEXT NOT NULL, id TEXT NOT NULL, person TEXT NOT NULL, emoji TEXT NOT NULL, ts INTEGER NOT NULL, PRIMARY KEY(chat, id, person)) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS group_modes(chat TEXT PRIMARY KEY NOT NULL, lid INTEGER NOT NULL) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS chat_marks(chat TEXT PRIMARY KEY NOT NULL, archived INTEGER NOT NULL DEFAULT 0, pinned INTEGER NOT NULL DEFAULT 0) WITHOUT ROWID;
 ";
 
 const INDEXES: &CStr = c"
@@ -954,6 +955,8 @@ pub fn learn(database: &Database, one: &Jid, other: &Jid, updates: &mut Vec<Upda
         run(c"DELETE FROM reactions WHERE ?1<>'' AND person=?2||'@s.whatsapp.net'")?;
         run(c"UPDATE OR IGNORE reactions SET chat=?1||'@lid' WHERE chat=?2||'@s.whatsapp.net'")?;
         run(c"DELETE FROM reactions WHERE ?1<>'' AND chat=?2||'@s.whatsapp.net'")?;
+        run(c"UPDATE OR IGNORE chat_marks SET chat=?1||'@lid' WHERE chat=?2||'@s.whatsapp.net'")?;
+        run(c"DELETE FROM chat_marks WHERE ?1<>'' AND chat=?2||'@s.whatsapp.net'")?;
         Ok(moved || dropped)
     })?;
     if moved {

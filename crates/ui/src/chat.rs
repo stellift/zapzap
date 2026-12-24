@@ -2618,6 +2618,17 @@ impl Chat {
         self.update_visible();
     }
 
+    pub fn leave(&mut self, chat: usize) {
+        self.forget(chat);
+        if self.open && self.selected == chat {
+            self.draft.clear();
+            self.forget_history();
+            self.open = false;
+            self.picker_open = false;
+            self.find_open = false;
+        }
+    }
+
     /// The core could not send what we sent in `chat` (`SENDFAIL chat`): the oldest message still waiting
     /// for its id says so, and takes a stand-in id so the next `SENT` does not land on it.
     pub fn send_failed(&mut self, chat: usize) {

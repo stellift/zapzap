@@ -211,6 +211,11 @@ fn handle_line(line: &[u8], screen: &mut Screen, notice: &mut Notice, chat: &mut
                 chat.forget(id);
             }
         }
+        b"GONE" => {
+            if let Some(id) = number(rest) {
+                chat.leave(id);
+            }
+        }
         b"SENDFAIL" => {
             if let Some(id) = number(rest) {
                 chat.send_failed(id);

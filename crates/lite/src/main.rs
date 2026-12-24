@@ -290,8 +290,6 @@ fn command(signal: &SignalStore, device: &Device, screen: &mut ui::Screen, outbo
         }
         Some(Command::Contacts { query }) => shown(screen.contacts(&query)),
         Some(Command::OpenChat { name }) => shown(screen.open_chat(&name, device.pn.as_ref())),
-        Some(Command::ClearChat { chat }) => shown(screen.clear(chat, false)),
-        Some(Command::DeleteChat { chat }) => shown(screen.clear(chat, true)),
         Some(Command::Notify { chat }) => shown(screen.notify(chat)),
         Some(Command::MarkRead { chat }) => {
             let Some(to) = screen.chat(chat) else { return Default::default() };
@@ -363,6 +361,8 @@ fn setting(signal: &SignalStore, device: &Device, screen: &ui::Screen, settings:
     let result = match parse_command(line)? {
         Command::Star { chat, id, starred } => settings.star(signal, device, &screen.chat(chat)?, &id, starred),
         Command::Mute { chat, muted } => settings.mute(signal, device, &screen.chat(chat)?, muted),
+        Command::ClearChat { chat } => settings.clear(signal, device, &screen.chat(chat)?, false),
+        Command::DeleteChat { chat } => settings.clear(signal, device, &screen.chat(chat)?, true),
         _ => return None,
     };
     Some(result.unwrap_or_else(|error| {

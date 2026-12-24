@@ -66,7 +66,7 @@ impl Screen {
         say(&["RESET"]);
         self.chats.clear();
         self.removed.clear();
-        let recent = self.rows(c"SELECT chat || char(31) || max(ts) FROM messages GROUP BY chat ORDER BY max(ts) DESC LIMIT 40", None)?;
+        let recent = self.rows(c"SELECT m.chat || char(31) || max(m.ts) FROM messages m LEFT JOIN chat_marks k ON k.chat=m.chat WHERE coalesce(k.archived, 0)=0 GROUP BY m.chat ORDER BY coalesce(k.pinned, 0) DESC, max(m.ts) DESC LIMIT 40", None)?;
         for row in recent.iter().take(SHOWN_CHATS) {
             let Some((chat, ts)) = row.split_once('\u{1f}') else { continue };
             let Ok(jid) = chat.parse::<Jid>() else { continue };
@@ -109,6 +109,9 @@ impl Screen {
 
     fn count(&self, jid: &Jid, time: &str) -> Result<()> {
         let Some(index) = self.chats.iter().position(|known| known == jid) else { return Ok(()) };
+        if self.removed.contains(&index) {
+            return Ok(());
+        }
         let unread = receive::unread(&self.database, jid)?.min(255);
         say(&["CHAT", &index.to_string(), &unread.to_string(), time, &self.name_of(jid)?, ""]);
         Ok(())
