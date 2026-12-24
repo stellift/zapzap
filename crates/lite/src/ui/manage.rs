@@ -95,6 +95,13 @@ impl Screen {
     }
 
     pub fn contact_named(&self, name: &str) -> Result<Option<(Jid, String)>> {
+        let mut namesakes = 0;
+        for jid in &self.chats {
+            namesakes += u32::from(self.name_of(jid)? == name);
+        }
+        if namesakes > 1 {
+            return Ok(None);
+        }
         Ok(self.find(name)?.map(|jid| (jid, name.to_string())))
     }
 

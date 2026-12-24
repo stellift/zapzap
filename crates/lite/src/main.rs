@@ -335,6 +335,7 @@ fn synced(session: &mut Session<'_>, store: &store::Store, screen: &mut ui::Scre
                 if device.push_name != name {
                     device.push_name = name;
                     save(store, device)?;
+                    say(&["PROFILE", &device.push_name]);
                     session.send_node(&presence::available(&device.push_name))?;
                 }
             }
@@ -506,6 +507,9 @@ fn serve(mut session: Session<'_>, store: &store::Store, signal: &SignalStore, s
                 }
                 session.request("passive", "set", "active")?;
                 session.send_node(&presence::available(&device.push_name))?;
+                if *delay != FIRST_DELAY && device.pn.is_some() {
+                    say(&["STATUS", ""]);
+                }
                 *delay = FIRST_DELAY;
                 if !device.server_has_prekeys {
                     upload = Some(upload_keys(&mut session, signal, device)?);
@@ -590,10 +594,21 @@ fn serve(mut session: Session<'_>, store: &store::Store, signal: &SignalStore, s
     }
 }
 
+fn lock_instance(directory: &std::path::Path) -> Option<std::fs::File> {
+    let file = std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(directory.join("lock")).ok()?;
+    file.try_lock().ok()?;
+    Some(file)
+}
+
 fn run() -> Result<(), Failure> {
     let directory = data_directory().ok_or("HOME is not set")?;
     std::fs::create_dir_all(&directory)?;
     std::fs::set_permissions(&directory, std::os::unix::fs::PermissionsExt::from_mode(0o700))?;
+    let Some(_lock) = lock_instance(&directory) else {
+        say(&["NOTICE", "O ZapZap já está aberto."]);
+        std::io::copy(&mut std::io::stdin().lock(), &mut std::io::sink())?;
+        return Ok(());
+    };
     let database = Database::open(&directory.join("lite.db"))?;
     let store = store::Store::open(&database)?;
     let mut device = load_device(&store)?;
@@ -609,6 +624,9 @@ fn run() -> Result<(), Failure> {
     let mut settings = appstate::AppState::new(directory.clone(), net::open_media);
     if device.pn.is_some() {
         screen.load()?;
+        if !device.push_name.is_empty() {
+            say(&["PROFILE", &device.push_name]);
+        }
     } else {
         say(&["NOTICE", "Conectando ao WhatsApp..."]);
     }
@@ -650,6 +668,8 @@ fn run() -> Result<(), Failure> {
                 versioned = false;
                 if device.pn.is_none() {
                     say(&["NOTICE", "Sem conexão. Tentando de novo..."]);
+                } else {
+                    say(&["STATUS", "Sem conexão. Tentando de novo..."]);
                 }
             }
         }
