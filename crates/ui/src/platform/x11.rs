@@ -115,7 +115,7 @@ pub struct Window {
 }
 
 /// The clipboard holds at most a message's worth of text.
-const CLIPBOARD_BYTES: usize = 512;
+const CLIPBOARD_BYTES: usize = 2048;
 
 #[derive(Default, Clone, Copy)]
 struct Atoms {
