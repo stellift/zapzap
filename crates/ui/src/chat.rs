@@ -30,7 +30,6 @@ pub const MEDIA_VIDEO: u8 = 2;
 pub const MEDIA_AUDIO: u8 = 3;
 pub const MEDIA_DOCUMENT: u8 = 4;
 pub const MEDIA_STICKER: u8 = 5;
-const LABEL_CAPACITY: usize = 40;
 /// Width of a photo's box, and the bounds of its height; voice and document boxes have fixed sizes.
 const MEDIA_W: i32 = 240;
 const MEDIA_MIN_H: i32 = 90;
@@ -577,6 +576,21 @@ impl<const N: usize> Field<N> {
 /// How many editing steps Ctrl+Z goes back through.
 const UNDO_DEPTH: usize = 6;
 
+const STRINGS: usize = 128;
+static mut STRING_BYTES: [[u8; NAME_CAPACITY]; STRINGS] = [[0; NAME_CAPACITY]; STRINGS];
+static mut STRING_LENS: [u8; STRINGS] = [0; STRINGS];
+
+fn interned(index: u8) -> &'static str {
+    let Some(at) = (index as usize).checked_sub(1) else { return "" };
+    let bytes = unsafe { &(*core::ptr::addr_of!(STRING_BYTES))[at] };
+    let len = unsafe { (*core::ptr::addr_of!(STRING_LENS))[at] };
+    core::str::from_utf8(&bytes[..len as usize]).unwrap_or("")
+}
+
+static mut THUMBS: [[u16; THUMB_SIDE * THUMB_SIDE]; THUMB_SLOTS] = [[0; THUMB_SIDE * THUMB_SIDE]; THUMB_SLOTS];
+static mut UNDO: [Snap; UNDO_DEPTH] = [Snap::EMPTY; UNDO_DEPTH];
+static mut REDO: [Snap; UNDO_DEPTH] = [Snap::EMPTY; UNDO_DEPTH];
+
 /// The message box at one moment: what Ctrl+Z and Ctrl+Shift+Z go between.
 #[derive(Clone, Copy)]
 struct Snap {
@@ -678,18 +692,16 @@ pub struct Message {
     pub kind: u8,
     media_w: u16,
     media_h: u16,
-    label: [u8; LABEL_CAPACITY],
-    label_len: u8,
+    label: u8,
     /// Who wrote it, in a group.
-    author: [u8; NAME_CAPACITY],
-    author_len: u8,
+    author: u8,
     /// The preview picture: 0 not asked for, 1 asked, 2 in `slot` of the pool, 3 there is none.
     pub thumb: u8,
     slot: u8,
 }
 
 impl Message {
-    pub const EMPTY: Message = Message { chat: 0, outgoing: false, delivery: Delivery::Sent, time: [0; 5], len: 0, height: 0, start: 0, width: 0, time_inline: false, id: [0; ID_CAPACITY], id_len: 0, reply: [0; ID_CAPACITY], reply_len: 0, tally: [0; TALLY], counts: [0; TALLY], mine: 0, deleted: false, starred: false, day: 0, kind: 0, media_w: 0, media_h: 0, label: [0; LABEL_CAPACITY], label_len: 0, author: [0; NAME_CAPACITY], author_len: 0, thumb: 0, slot: 0 };
+    pub const EMPTY: Message = Message { chat: 0, outgoing: false, delivery: Delivery::Sent, time: [0; 5], len: 0, height: 0, start: 0, width: 0, time_inline: false, id: [0; ID_CAPACITY], id_len: 0, reply: [0; ID_CAPACITY], reply_len: 0, tally: [0; TALLY], counts: [0; TALLY], mine: 0, deleted: false, starred: false, day: 0, kind: 0, media_w: 0, media_h: 0, label: 0, author: 0, thumb: 0, slot: 0 };
 
     pub fn text(&self) -> &str {
         let bytes = unsafe { core::slice::from_raw_parts(core::ptr::addr_of!(TEXTS).cast::<u8>().add(self.start as usize), self.len as usize) };
@@ -697,11 +709,11 @@ impl Message {
     }
 
     pub fn author(&self) -> &str {
-        core::str::from_utf8(&self.author[..self.author_len as usize]).unwrap_or("")
+        interned(self.author)
     }
 
     pub fn label(&self) -> &str {
-        core::str::from_utf8(&self.label[..self.label_len as usize]).unwrap_or("")
+        interned(self.label)
     }
 
     /// The size of the box that shows what the message carries: (width, height), (0, 0) for none.
@@ -809,7 +821,6 @@ pub struct Chat {
     older_content: i32,
     exhausted: u64,
     /// The pool of preview pictures (RGB565, `THUMB_SIDE` wide rows), their sizes, and the next slot to reuse.
-    thumbs: [[u16; THUMB_SIDE * THUMB_SIDE]; THUMB_SLOTS],
     thumb_size: [(u8, u8); THUMB_SLOTS],
     thumb_next: u8,
     /// When the preview asked for last was asked (0: none is pending).
@@ -829,9 +840,7 @@ pub struct Chat {
     /// The window has the keyboard focus (no caret, no blinking, while it does not).
     pub window_focused: bool,
     /// Earlier states of the message being typed, oldest first, for Ctrl+Z; and the ones undone, for Ctrl+Shift+Z.
-    undo_states: [Snap; UNDO_DEPTH],
     undo_len: usize,
-    redo_states: [Snap; UNDO_DEPTH],
     redo_len: usize,
     last_change: Change,
     /// Text copied with Ctrl+C or Ctrl+X, waiting for the window to put it on the clipboard.
@@ -1116,7 +1125,6 @@ impl Chat {
             older_asked: 0,
             older_content: 0,
             exhausted: 0,
-            thumbs: [[0; THUMB_SIDE * THUMB_SIDE]; THUMB_SLOTS],
             thumb_size: [(0, 0); THUMB_SLOTS],
             thumb_next: 0,
             thumb_asked: 0,
@@ -1128,9 +1136,7 @@ impl Chat {
             message_menu: None,
             caret_on: true,
             window_focused: true,
-            undo_states: [Snap::EMPTY; UNDO_DEPTH],
             undo_len: 0,
-            redo_states: [Snap::EMPTY; UNDO_DEPTH],
             redo_len: 0,
             last_change: Change::Other,
             clip: [0; MESSAGE_CAPACITY],
@@ -1847,11 +1853,12 @@ impl Chat {
     /// Message `id` of `chat` carries something besides text (`MEDIA`).
     pub fn set_media(&mut self, chat: usize, id: &str, kind: u8, width: u32, height: u32, label: &str) {
         let Some(index) = self.message_with_id(chat as u8, id) else { return };
+        let label = self.intern(label);
         let message = &mut self.messages[index];
         message.kind = kind;
         message.media_w = width.min(u16::MAX as u32) as u16;
         message.media_h = height.min(u16::MAX as u32) as u16;
-        store(&mut message.label, &mut message.label_len, label);
+        message.label = label;
         self.recompute_height(index);
     }
 
@@ -1892,7 +1899,7 @@ impl Chat {
             let at = column * 4;
             let low = digit(hex[at]) << 4 | digit(hex[at + 1]);
             let high = digit(hex[at + 2]) << 4 | digit(hex[at + 3]);
-            self.thumbs[slot][row * THUMB_SIDE + column] = (high as u16) << 8 | low as u16;
+            (unsafe { &mut *core::ptr::addr_of_mut!(THUMBS) })[slot][row * THUMB_SIDE + column] = (high as u16) << 8 | low as u16;
         }
         if row + 1 == height {
             message.thumb = 2;
@@ -1915,7 +1922,7 @@ impl Chat {
         }
         let slot = message.slot as usize;
         let (width, height) = self.thumb_size[slot];
-        Some((&self.thumbs[slot], width as usize, height as usize))
+        Some((unsafe { &(*core::ptr::addr_of!(THUMBS))[slot] }, width as usize, height as usize))
     }
 
     /// Asks the core for the preview of a photo or video that is on screen and has none (`THUMB chat id`),
@@ -2124,6 +2131,30 @@ impl Chat {
         self.text_limit
     }
 
+    fn intern(&mut self, text: &str) -> u8 {
+        let mut end = text.len().min(NAME_CAPACITY);
+        while !text.is_char_boundary(end) {
+            end -= 1;
+        }
+        let text = &text[..end];
+        if text.is_empty() {
+            return 0;
+        }
+        if let Some(index) = (1..=STRINGS as u8).find(|&index| interned(index) == text) {
+            return index;
+        }
+        let mut used = [false; STRINGS + 1];
+        for message in &self.messages[..self.message_count] {
+            used[message.label as usize] = true;
+            used[message.author as usize] = true;
+        }
+        let Some(index) = (1..=STRINGS).find(|&index| !used[index]) else { return 0 };
+        let bytes = unsafe { &mut (*core::ptr::addr_of_mut!(STRING_BYTES))[index - 1] };
+        bytes[..end].copy_from_slice(text.as_bytes());
+        unsafe { (*core::ptr::addr_of_mut!(STRING_LENS))[index - 1] = end as u8 };
+        index as u8
+    }
+
     fn make_room(&mut self, len: usize) {
         if self.text_used + len <= TEXT_POOL {
             return;
@@ -2196,8 +2227,8 @@ impl Chat {
         message.deleted = false;
         message.day = if day == 0 { today() } else { day };
         message.kind = 0;
-        message.label_len = 0;
-        message.author_len = 0;
+        message.label = 0;
+        message.author = 0;
         message.thumb = 0;
         let index = self.message_count;
         self.message_count += 1;
@@ -2209,8 +2240,9 @@ impl Chat {
     pub fn set_author(&mut self, chat: usize, id: &str, name: &str) {
         let Some(index) = self.message_with_id(chat as u8, id) else { return };
         let at_bottom = chat == self.selected && self.at_bottom();
+        let author = self.intern(name);
         let message = &mut self.messages[index];
-        store(&mut message.author, &mut message.author_len, name);
+        message.author = author;
         self.recompute_height(index);
         if at_bottom {
             self.conversation_scroll = self.max_conversation_scroll();
@@ -2225,7 +2257,7 @@ impl Chat {
 
     fn measure_shape(&self, message: &Message) -> BubbleShape {
         let mut shape = bubble_shape(message.text(), message.time(), message.outgoing, message.starred, self.text_limit, self.quote_width_of(message), message.block());
-        if message.author_len > 0 {
+        if message.author > 0 {
             shape.height += AUTHOR_H;
             shape.width = shape.width.max(font::measure(message.author(), META).min(self.text_limit));
         }
@@ -2279,7 +2311,7 @@ impl Chat {
     pub fn author_of<'a>(&'a self, message: &'a Message) -> &'a str {
         if message.outgoing {
             "Você"
-        } else if message.author_len > 0 {
+        } else if message.author > 0 {
             message.author()
         } else {
             self.conversations[message.chat as usize].name()
@@ -3079,10 +3111,10 @@ impl Chat {
             return;
         }
         if self.undo_len == UNDO_DEPTH {
-            self.undo_states.copy_within(1.., 0);
+            (unsafe { &mut *core::ptr::addr_of_mut!(UNDO) }).copy_within(1.., 0);
             self.undo_len -= 1;
         }
-        self.undo_states[self.undo_len] = self.snap();
+        (unsafe { &mut *core::ptr::addr_of_mut!(UNDO) })[self.undo_len] = self.snap();
         self.undo_len += 1;
         self.redo_len = 0;
         self.last_change = change;
@@ -3093,9 +3125,9 @@ impl Chat {
             return;
         }
         self.undo_len -= 1;
-        self.redo_states[self.redo_len.min(UNDO_DEPTH - 1)] = self.snap();
+        (unsafe { &mut *core::ptr::addr_of_mut!(REDO) })[self.redo_len.min(UNDO_DEPTH - 1)] = self.snap();
         self.redo_len = (self.redo_len + 1).min(UNDO_DEPTH);
-        let state = self.undo_states[self.undo_len];
+        let state = (unsafe { &mut *core::ptr::addr_of_mut!(UNDO) })[self.undo_len];
         self.restore(&state);
         self.last_change = Change::Other;
     }
@@ -3105,9 +3137,9 @@ impl Chat {
             return;
         }
         self.redo_len -= 1;
-        self.undo_states[self.undo_len.min(UNDO_DEPTH - 1)] = self.snap();
+        (unsafe { &mut *core::ptr::addr_of_mut!(UNDO) })[self.undo_len.min(UNDO_DEPTH - 1)] = self.snap();
         self.undo_len = (self.undo_len + 1).min(UNDO_DEPTH);
-        let state = self.redo_states[self.redo_len];
+        let state = (unsafe { &mut *core::ptr::addr_of_mut!(REDO) })[self.redo_len];
         self.restore(&state);
         self.last_change = Change::Other;
     }
