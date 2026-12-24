@@ -49,7 +49,7 @@ jobs:
           cp target/x86_64-unknown-none/release/zapzap-ui dist/
           cp target/x86_64-unknown-linux-gnu/release/zapzap-engine dist/
           cp target/x86_64-unknown-linux-musl/release/zapzap-core dist/
-          cp scripts/run-linux.sh dist/
+          cp scripts/run-linux.sh scripts/install-linux.sh dist/
           ls -l dist | tee "$GITHUB_STEP_SUMMARY"
           tar -czf zapzap-linux-x86_64.tar.gz -C dist .
       - uses: actions/upload-artifact@v4
@@ -66,7 +66,7 @@ jobs:
         include:
           - { name: Windows x86_64, os: windows-latest, slug: windows-x86_64, exe: .exe }
           - { name: macOS arm64, os: macos-latest, slug: macos-arm64, exe: "" }
-          - { name: macOS x86_64, os: macos-13, slug: macos-x86_64, exe: "" }
+          - { name: macOS x86_64, os: macos-15-intel, slug: macos-x86_64, exe: "" }
     defaults:
       run:
         shell: bash

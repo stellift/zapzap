@@ -14,4 +14,16 @@ O motor usa uma cópia enxuta do [whatsapp-rust](https://github.com/jlucaso1/wha
 - Linux (interface + motor + demo): `scripts/fetch-fork.sh && scripts/build-linux.sh && scripts/build-engine.sh` (Rust nightly com `rust-src`); rode com `scripts/run-linux.sh` (ou `--demo`).
 - Windows, macOS e FreeBSD: só o motor e o núcleo de demonstração (`cargo build --release -p zapzap-engine -p zapzap-core --bins`). A interface fala com o X11 por chamadas de sistema do Linux e ainda não existe para esses sistemas.
 
+## Instalar (Linux)
+
+`scripts/install-linux.sh` (depois de compilar, ou de dentro da release descompactada) instala em `~/.local` e cria a entrada no menu. Os dados ficam em `~/.local/share/zapzap`; os erros do motor, em `~/.local/state/zapzap.log`.
+
+## Limitações
+
+- Cliente não oficial: o WhatsApp pode suspender contas que o usam.
+- Não abre nem envia fotos, áudios, vídeos ou documentos (só mostra a prévia).
+- Não faz nem atende ligações.
+- Quebras de linha aparecem como espaços, e textos acima de 2 KiB são cortados.
+- A lista guarda as 48 conversas com atividade mais recente.
+
 Os workflows em `.github/workflows` fazem essas compilações a cada push e publicam os binários numa release quando se cria uma tag `v*`.

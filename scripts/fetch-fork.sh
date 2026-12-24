@@ -11,6 +11,9 @@ cd "$fork"
 if git apply --check "$root/patches/whatsapp-rust-0.7.0.patch" 2>/dev/null; then
     git apply "$root/patches/whatsapp-rust-0.7.0.patch"
     echo "whatsapp-rust: patch applied in $fork"
+elif git apply --reverse --check "$root/patches/whatsapp-rust-0.7.0.patch" 2>/dev/null; then
+    echo "whatsapp-rust: already patched in $fork"
 else
-    echo "whatsapp-rust: already patched (or the tree differs) in $fork"
+    echo "whatsapp-rust: $fork differs from v0.7.0 plus the patch; remove it and run again" >&2
+    exit 1
 fi
