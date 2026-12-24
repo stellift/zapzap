@@ -24,6 +24,7 @@ if [ -x "$here/zapzap-ui" ]; then
     ui="$here/zapzap-ui"
     case "$core" in
         *zapzap-engine) core="$here/zapzap-engine" ;;
+        *zapzap-lite) core="$here/zapzap-lite" ;;
         *) core="$here/zapzap-core" ;;
     esac
 fi
