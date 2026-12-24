@@ -224,6 +224,33 @@ async fn on_message(shared: Shared, context: MessageContext) {
     if let Some(media) = &media {
         say_media(&chat.to_string(), &id, media);
     }
+    // Not for what piled up while we were away.
+    let age = whatsapp_rust::wacore::time::now_utc().timestamp() - info.timestamp.timestamp();
+    if !info.source.is_from_me && age < NOTIFY_WITHIN_SECONDS {
+        say(&["NOTIFY", &chat.to_string()]);
+    }
+}
+
+/// A message older than this when it arrives raises no notification.
+const NOTIFY_WITHIN_SECONDS: i64 = 60;
+
+/// Shows a desktop notification for the last message received in `chat`. On Windows the ui flashes its
+/// taskbar button instead.
+fn notify(shared: &Shared, chat: usize) {
+    #[cfg(unix)]
+    {
+        let state = shared.lock().expect("state");
+        let Some((jid, name)) = state.chats.get(chat) else { return };
+        let Some(last) = state.recent.iter().rev().find(|known| known.chat == *jid && !known.from_me) else { return };
+        // The body is markup to some notification servers: other people's text must stay text.
+        let body = last.text.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;");
+        // No shell, and `--` ends the options: a name or a text cannot turn into either.
+        if let Ok(mut child) = std::process::Command::new("notify-send").args(["--app-name=ZapZap", "--", name.as_str(), body.as_str()]).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).spawn() {
+            std::thread::spawn(move || child.wait());
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = (shared, chat);
 }
 
 /// Tells the ui that message `id` of chat `chat` carries `media` (`MEDIA` follows the `MSG`/`PAST` line).
@@ -733,6 +760,7 @@ async fn send_reaction(shared: &Shared, client: &Arc<Client>, chat: usize, id: &
 async fn serve_commands(shared: Shared, client: Arc<Client>, mut commands: mpsc::UnboundedReceiver<Command>) {
     while let Some(command) = commands.recv().await {
         match command {
+            Command::Notify { chat } => notify(&shared, chat),
             Command::View { chat } => shared.lock().expect("state").viewing = Some(chat),
             Command::Send { chat, text } => send_text(&shared, &client, chat, text, None).await,
             Command::Reply { chat, id, text } => send_text(&shared, &client, chat, text, Some(id)).await,

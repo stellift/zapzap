@@ -167,6 +167,7 @@ fn text(bytes: &[u8]) -> Option<&str> {
 ///   `READ` chat                       the other side read what we sent
 ///   `OPEN`                            show the chat screen
 ///   `WHO` chat id name                who wrote that message of a group
+///   `NOTIFY` chat                     a message just arrived there: call for attention unless it is in front of the user
 ///   `FORGET` chat                     drop that conversation: its number is about to name another
 ///   `SENDFAIL` chat                   what we sent last in the chat did not go out
 ///   `STATUS` text                     a line of bad news, shown until the next key or click
@@ -454,7 +455,15 @@ unsafe fn run(envp: *const *const u8) -> ! {
                     continue;
                 }
                 if line_len < LINE_CAPACITY {
-                    handle_line(&line[..line_len], &mut screen, &mut notice, chat);
+                    match line[..line_len].strip_prefix(b"NOTIFY\t") {
+                        // Needs the window, unlike the other lines.
+                        Some(rest) => {
+                            if number(rest).is_some_and(|id| chat.notify(id)) {
+                                window.alert();
+                            }
+                        }
+                        None => handle_line(&line[..line_len], &mut screen, &mut notice, chat),
+                    }
                     dirty = true;
                 }
                 line_len = 0;

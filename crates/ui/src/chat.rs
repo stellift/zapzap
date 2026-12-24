@@ -1980,6 +1980,19 @@ impl Chat {
         }
     }
 
+    /// Whether a message just received in `chat` should call for attention: not for the conversation in
+    /// front of the user, nor for a silenced one (`NOTIFY chat`, answered with the same line).
+    pub fn notify(&mut self, chat: usize) -> bool {
+        if chat >= MAX_CHATS || !self.conversations[chat].used || self.conversations[chat].silenced {
+            return false;
+        }
+        if self.window_focused && self.open && chat == self.selected {
+            return false;
+        }
+        write_command(b"NOTIFY\t", chat, b"\n");
+        true
+    }
+
     /// The history is loaded: from now on, incoming messages in other conversations are unread.
     pub fn go_live(&mut self) {
         self.live = true;

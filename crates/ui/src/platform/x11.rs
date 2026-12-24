@@ -99,6 +99,7 @@ pub struct Window {
     depth: u8,
     max_request_bytes: usize,
     delete_atom: u32,
+    hints_atom: u32,
     /// Four keysyms per keycode: plain, shifted, and the same two with AltGr.
     keymap: [[u16; 4]; 256],
     atoms: Atoms,
@@ -149,6 +150,7 @@ impl Window {
             depth: setup.root_depth,
             max_request_bytes: setup.max_request_bytes,
             delete_atom: 0,
+            hints_atom: 0,
             keymap: [[0; 4]; 256],
             atoms: Atoms::default(),
             cursors: [setup.resource_base | 4, setup.resource_base | 5, setup.resource_base | 6],
@@ -186,13 +188,8 @@ impl Window {
             }
             window.change_property(ATOM_WM_NORMAL_HINTS, ATOM_WM_SIZE_HINTS, 32, 18, &hints);
         }
-        // WM_HINTS with the input hint set: without it a window manager may never give this window the
-        // keyboard focus (ICCCM's "passive input" model needs the client to ask for it).
-        let hints_atom = window.intern_atom(b"WM_HINTS");
-        let mut hints = [0u8; 36];
-        hints[..4].copy_from_slice(&1u32.to_le_bytes()); // flags: InputHint
-        hints[4..8].copy_from_slice(&1u32.to_le_bytes()); // input: true
-        window.change_property(hints_atom, hints_atom, 32, 9, &hints);
+        window.hints_atom = window.intern_atom(b"WM_HINTS");
+        window.set_hints(false);
 
         let mut body = Buf::<12>::new();
         body.u32(window.gc).u32(window.id).u32(0);
@@ -217,7 +214,13 @@ impl Window {
                 // Only real changes of the keyboard focus: not grabs, and not focus moving between this
                 // window and its own children or the pointer (details 2, 5, 6, 7).
                 EV_MOTION_NOTIFY => return Event::Motion { x: i16_at(&ev, 24) as i32, y: i16_at(&ev, 26) as i32, pressed: u16_at(&ev, 28) & 0x100 != 0 },
-                EV_FOCUS_IN | EV_FOCUS_OUT if ev[8] == 0 && matches!(ev[1], 0 | 1 | 3 | 4) => return Event::Focus(ev[0] & 0x7f == EV_FOCUS_IN),
+                EV_FOCUS_IN | EV_FOCUS_OUT if ev[8] == 0 && matches!(ev[1], 0 | 1 | 3 | 4) => {
+                    let focused = ev[0] & 0x7f == EV_FOCUS_IN;
+                    if focused {
+                        self.set_hints(false);
+                    }
+                    return Event::Focus(focused);
+                }
                 EV_SELECTION_REQUEST => self.serve_selection_request(&ev),
                 EV_SELECTION_NOTIFY => {
                     if u32_at(&ev, 20) != 0 && self.read_paste() {
@@ -239,6 +242,20 @@ impl Window {
                 _ => {}
             }
         }
+    }
+
+    /// Asks the window manager to draw attention to the window (the urgency hint), until it gets focus.
+    pub fn alert(&mut self) {
+        self.set_hints(true);
+    }
+
+    /// `WM_HINTS`: the input hint (without it a window manager may never give this window the keyboard
+    /// focus) and, when asked, the urgency one.
+    fn set_hints(&mut self, urgent: bool) {
+        let mut hints = [0u8; 36];
+        hints[..4].copy_from_slice(&(1u32 | if urgent { 256 } else { 0 }).to_le_bytes());
+        hints[4..8].copy_from_slice(&1u32.to_le_bytes()); // input: true
+        self.change_property(self.hints_atom, self.hints_atom, 32, 9, &hints);
     }
 
     pub fn fd(&self) -> i32 {

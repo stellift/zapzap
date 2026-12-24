@@ -30,6 +30,8 @@ pub enum Command {
     Hangup,
     /// The ui opened this conversation: its number must not be given to another one.
     View { chat: usize },
+    /// The ui wants the last message of this conversation shown as a desktop notification.
+    Notify { chat: usize },
     /// The ui shows the new-conversation panel and wants the contacts that match `query`.
     Contacts { query: String },
     /// The ui picked a contact that has no conversation yet.
@@ -125,6 +127,9 @@ fn parse_command(line: &str) -> Option<Command> {
     }
     if let Some(rest) = line.strip_prefix("VIEW\t") {
         return Some(Command::View { chat: rest.parse().ok()? });
+    }
+    if let Some(rest) = line.strip_prefix("NOTIFY\t") {
+        return Some(Command::Notify { chat: rest.parse().ok()? });
     }
     let mut fields = line.splitn(3, '\t');
     match (fields.next()?, fields.next(), fields.next()) {

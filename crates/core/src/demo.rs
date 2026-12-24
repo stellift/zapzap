@@ -269,7 +269,7 @@ pub fn run() {
             }
             Ok(Command::Edit { chat, id, text }) => eprintln!("[demo] {id} in chat {chat} edited to {text:?}"),
             Ok(Command::Mute { chat, muted }) => eprintln!("[demo] chat {chat} muted: {muted}"),
-            Ok(Command::View { .. }) => {}
+            Ok(Command::View { .. } | Command::Notify { .. }) => {}
             Ok(Command::DeleteChat { chat }) => eprintln!("[demo] chat {chat} deleted"),
             Ok(Command::ClearChat { chat }) => eprintln!("[demo] chat {chat} cleared"),
             Ok(Command::MarkRead { chat }) => eprintln!("[demo] chat {chat} read"),
