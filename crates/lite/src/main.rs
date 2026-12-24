@@ -1,4 +1,5 @@
 mod appstate;
+mod backlog;
 mod calls;
 mod history;
 mod idle;
@@ -493,6 +494,7 @@ fn serve(mut session: Session<'_>, store: &store::Store, signal: &SignalStore, s
     let mut upload: Option<PreKeyUploadSpec> = None;
     let mut references: VecDeque<String> = VecDeque::new();
     let mut rotate: Option<Instant> = None;
+    let mut backlog = backlog::Backlog::default();
     let mut first = true;
     loop {
         while let Some(line) = session.input.line() {
@@ -521,6 +523,9 @@ fn serve(mut session: Session<'_>, store: &store::Store, signal: &SignalStore, s
             let output = outbox.tick(signal, device)?;
             deliver(&mut session, screen, output)?;
         }
+        if let Some(node) = backlog.step(Instant::now()) {
+            session.send_node(&node)?;
+        }
         let output = history.step(signal, device)?;
         synced(&mut session, store, screen, device, older, output)?;
         while let Some(wanted) = older.expired() {
@@ -535,7 +540,7 @@ fn serve(mut session: Session<'_>, store: &store::Store, signal: &SignalStore, s
         let output = calls.step();
         ring(Some(&mut session), screen, output)?;
         session.others = [history.descriptor().or(settings.descriptor()).unwrap_or(-1), calls.descriptor().unwrap_or(-1)];
-        let deadline = [rotate, outbox.deadline(), history.deadline(), calls.deadline(), settings.deadline(), older.deadline(), numbers.deadline()].into_iter().flatten().min();
+        let deadline = [rotate, backlog.deadline(), outbox.deadline(), history.deadline(), calls.deadline(), settings.deadline(), older.deadline(), numbers.deadline()].into_iter().flatten().min();
         let Some(data) = session.next_node(deadline)? else {
             if rotate.is_none_or(|at| Instant::now() < at) {
                 continue;
@@ -554,6 +559,7 @@ fn serve(mut session: Session<'_>, store: &store::Store, signal: &SignalStore, s
         };
         let node = wacore_binary::marshal::unmarshal_ref(&data)?;
         let attribute = |key: &str| node.get_attr(key).map(|v| v.as_str().into_owned());
+        backlog.handle(&node, Instant::now());
         if matches!(node.tag.as_ref(), "iq" | "ack" | "receipt" | "notification") {
             let output = outbox.handle(signal, device, &node)?;
             deliver(&mut session, screen, output)?;
@@ -630,13 +636,6 @@ fn serve(mut session: Session<'_>, store: &store::Store, signal: &SignalStore, s
             "presence" | "chatstate" => {
                 if let Some((from, text)) = presence::incoming(&node, wacore::time::now_secs_u64() as i64) {
                     screen.presence(&from, &text)?;
-                }
-            }
-            "ib" => {
-                if let Some(preview) = node.get_optional_child("offline_preview") {
-                    let count = preview.get_attr("count").map(|v| v.as_str().into_owned()).unwrap_or_default();
-                    let batch = NodeBuilder::new("offline_batch").attr("count", count).build();
-                    session.send_node(&NodeBuilder::new("ib").children([batch]).build())?;
                 }
             }
             "notification" if attribute("type").as_deref() == Some("encrypt") && node.get_optional_child("count").is_some() => {
