@@ -3,17 +3,22 @@ mod net;
 mod store;
 
 use base64::prelude::{Engine, BASE64_STANDARD};
+use std::collections::VecDeque;
 use std::io::{self, Read, Write};
 use std::path::PathBuf;
+use std::time::{Duration, Instant};
 use wacore::framing::{encode_frame, FrameDecoder};
 use wacore::handshake::{NoiseCipher, XxHandshakeState};
 use wacore::pair::{DeviceState, PairUtils};
 use wacore::store::Device;
+use wacore_binary::builder::NodeBuilder;
 use wacore_binary::consts::WA_CONN_HEADER;
+use wacore_binary::{Node, NodeRef};
 
 type Failure = Box<dyn std::error::Error>;
 
 const KEEPALIVE_MS: i32 = 25_000;
+const SERVER: &str = "s.whatsapp.net";
 
 fn random<const N: usize>() -> io::Result<[u8; N]> {
     let mut bytes = [0; N];
@@ -47,17 +52,48 @@ struct Session {
     socket: net::WebSocket,
     frames: FrameDecoder,
     write: Option<(NoiseCipher, u32)>,
+    read: Option<(NoiseCipher, u32)>,
     idle: idle::Idle,
+    sent: u32,
 }
 
 impl Session {
-    fn next_frame(&mut self) -> Result<Vec<u8>, Failure> {
+    fn open(device: &Device) -> Result<Self, Failure> {
+        let socket = net::WebSocket::open(&BASE64_STANDARD.encode(random::<16>()?))?;
+        let mut session = Session { socket, frames: FrameDecoder::new(), write: None, read: None, idle: idle::Idle::new()?, sent: 0 };
+        let payload = waproto::codec::client_payload_to_vec(&device.get_client_payload());
+        let mut handshake = XxHandshakeState::new(device.noise_key.clone(), payload, &WA_CONN_HEADER)?;
+        let hello = handshake.build_client_hello()?;
+        session.send_frame(&hello, Some(&WA_CONN_HEADER))?;
+        let answer = session.next_frame(None)?.ok_or("no handshake answer")?;
+        let finish = handshake.read_server_hello_and_build_client_finish(&answer)?;
+        session.send_frame(&finish, None)?;
+        let outcome = handshake.finish()?;
+        session.write = Some((outcome.write_cipher, 0));
+        session.read = Some((outcome.read_cipher, 0));
+        Ok(session)
+    }
+
+    fn next_frame(&mut self, deadline: Option<Instant>) -> Result<Option<Vec<u8>>, Failure> {
+        let mut quiet = 0;
         loop {
             if let Some(frame) = self.frames.decode_frame() {
-                return Ok(frame.to_vec());
+                return Ok(Some(frame.to_vec()));
             }
-            while !self.socket.has_buffered()? && !self.idle.wait(self.socket.descriptor(), KEEPALIVE_MS) {
-                self.socket.send(9, &[], random()?)?;
+            while !self.socket.has_buffered()? {
+                let left = deadline.map(|at| at.saturating_duration_since(Instant::now()).as_millis() as i32 + 1);
+                let wait = left.map_or(KEEPALIVE_MS, |left| left.min(KEEPALIVE_MS));
+                if self.idle.wait(self.socket.descriptor(), wait) {
+                    break;
+                }
+                if deadline.is_some_and(|at| Instant::now() >= at) {
+                    return Ok(None);
+                }
+                quiet += 1;
+                if quiet > 3 {
+                    return Err("the connection went silent".into());
+                }
+                self.keepalive()?;
             }
             match self.socket.receive()? {
                 (0 | 2, data) => self.frames.feed(&data),
@@ -68,18 +104,155 @@ impl Session {
         }
     }
 
+    fn next_node(&mut self, deadline: Option<Instant>) -> Result<Option<Vec<u8>>, Failure> {
+        let Some(mut frame) = self.next_frame(deadline)? else { return Ok(None) };
+        let (cipher, counter) = self.read.as_mut().ok_or("not connected")?;
+        cipher.decrypt_in_place_with_counter(*counter, &mut frame)?;
+        *counter += 1;
+        Ok(Some(wacore_binary::util::unpack(&frame)?.into_owned()))
+    }
+
+    fn keepalive(&mut self) -> Result<(), Failure> {
+        if self.write.is_none() {
+            return Ok(self.socket.send(9, &[], random()?)?);
+        }
+        self.request("w:p", "get", "ping")
+    }
+
+    fn request(&mut self, namespace: &'static str, kind: &'static str, child: &'static str) -> Result<(), Failure> {
+        self.sent += 1;
+        let node = NodeBuilder::new("iq")
+            .attrs([("id", format!("z{}", self.sent)), ("to", SERVER.to_string()), ("type", kind.to_string()), ("xmlns", namespace.to_string())])
+            .children([NodeBuilder::new(child).build()])
+            .build();
+        self.send_node(&node)
+    }
+
     fn send_frame(&mut self, payload: &[u8], header: Option<&[u8]>) -> Result<(), Failure> {
         let frame = encode_frame(payload, header)?;
         self.socket.send(2, &frame, random()?)?;
         Ok(())
     }
 
-    fn send_node(&mut self, node: &wacore_binary::Node) -> Result<(), Failure> {
+    fn send_node(&mut self, node: &Node) -> Result<(), Failure> {
         let plain = wacore_binary::marshal::marshal(node)?;
         let (cipher, counter) = self.write.as_mut().ok_or("not connected")?;
         let sealed = cipher.encrypt_with_counter(*counter, &plain)?;
         *counter += 1;
         self.send_frame(&sealed, None)
+    }
+}
+
+enum End {
+    Reconnect,
+    Unlinked,
+}
+
+fn save(store: &store::Store, device: &Device) -> Result<(), Failure> {
+    Ok(store.put("device", &serde_json::to_vec(device)?)?)
+}
+
+fn paired(session: &mut Session, store: &store::Store, device: &mut Device, iq: &NodeRef<'_>, success: &NodeRef<'_>) -> Result<(), Failure> {
+    let id = iq.get_attr("id").map(|v| v.as_str().into_owned()).ok_or("pair-success without id")?;
+    let state = DeviceState { identity_key: device.identity_key.clone(), noise_key: device.noise_key.clone(), adv_secret_key: device.adv_secret_key };
+    let identity = PairUtils::extract_device_identity_bytes(success).ok_or("pair-success without identity")?;
+    let (signed, key_index) = match PairUtils::do_pair_crypto(&state, identity) {
+        Ok(done) => done,
+        Err(error) => {
+            session.send_node(&PairUtils::build_pair_error_node(&id, error.code, error.text))?;
+            return Err(error.into());
+        }
+    };
+    let linked = success.get_optional_child("device").ok_or("pair-success without device")?;
+    let mut attributes = linked.attrs();
+    device.pn = attributes.optional_jid("jid");
+    device.lid = attributes.optional_jid("lid");
+    device.account = Some(waproto::codec::adv_signed_device_identity_decode(&signed)?.into());
+    if let Some(name) = success.get_optional_child("biz").and_then(|biz| biz.get_attr("name")) {
+        device.push_name = name.as_str().into_owned();
+    }
+    save(store, device)?;
+    session.send_node(&PairUtils::build_pair_success_response(&id, signed, key_index))
+}
+
+fn serve(mut session: Session, store: &store::Store, device: &mut Device) -> Result<End, Failure> {
+    let mut references: VecDeque<String> = VecDeque::new();
+    let mut rotate: Option<Instant> = None;
+    let mut first = true;
+    loop {
+        let Some(data) = session.next_node(rotate)? else {
+            rotate = None;
+            if let Some(reference) = references.pop_front() {
+                let state = DeviceState { identity_key: device.identity_key.clone(), noise_key: device.noise_key.clone(), adv_secret_key: device.adv_secret_key };
+                say(&["QR", &PairUtils::make_qr_data(&state, &reference, Default::default())]);
+                rotate = Some(Instant::now() + Duration::from_secs(if first { 60 } else { 20 }));
+                first = false;
+            } else if device.pn.is_none() {
+                return Ok(End::Reconnect);
+            }
+            continue;
+        };
+        let node = wacore_binary::marshal::unmarshal_ref(&data)?;
+        let attribute = |key: &str| node.get_attr(key).map(|v| v.as_str().into_owned());
+        match node.tag.as_ref() {
+            "iq" => {
+                if let Some(pairing) = node.get_optional_child("pair-device") {
+                    if let Some(ack) = PairUtils::build_ack_node_ref(&node) {
+                        session.send_node(&ack)?;
+                    }
+                    references = pairing.children().unwrap_or_default().iter().filter_map(|r| r.content_bytes()).filter_map(|b| std::str::from_utf8(b).ok().map(str::to_string)).collect();
+                    rotate = Some(Instant::now());
+                } else if let Some(success) = node.get_optional_child("pair-success") {
+                    rotate = None;
+                    references.clear();
+                    paired(&mut session, store, device, &node, success)?;
+                } else if attribute("xmlns").as_deref() == Some("urn:xmpp:ping") {
+                    if let Some(pong) = PairUtils::build_ack_node_ref(&node) {
+                        session.send_node(&pong)?;
+                    }
+                }
+            }
+            "success" => {
+                if let Some(lid) = node.attrs().optional_jid("lid") {
+                    device.lid = Some(lid);
+                    save(store, device)?;
+                }
+                session.request("passive", "set", "active")?;
+                say(&["NOTICE", "Conectado. Este motor ainda não mostra mensagens."]);
+            }
+            "ib" => {
+                if let Some(preview) = node.get_optional_child("offline_preview") {
+                    let count = preview.get_attr("count").map(|v| v.as_str().into_owned()).unwrap_or_default();
+                    let batch = NodeBuilder::new("offline_batch").attr("count", count).build();
+                    session.send_node(&NodeBuilder::new("ib").children([batch]).build())?;
+                }
+            }
+            tag @ ("receipt" | "notification" | "call") => {
+                if let (Some(id), Some(from)) = (attribute("id"), attribute("from")) {
+                    let mut ack = NodeBuilder::new("ack").attr("class", tag.to_string()).attr("id", id).attr("to", from);
+                    if let Some(participant) = attribute("participant") {
+                        ack = ack.attr("participant", participant);
+                    }
+                    if let (Some(kind), true) = (attribute("type"), tag != "message") {
+                        ack = ack.attr("type", kind);
+                    }
+                    session.send_node(&ack.build())?;
+                }
+            }
+            "stream:error" => {
+                return match attribute("code").as_deref() {
+                    Some("401" | "409" | "516") => Ok(End::Unlinked),
+                    _ => Ok(End::Reconnect),
+                }
+            }
+            "failure" => {
+                return match attribute("reason").as_deref() {
+                    Some("401" | "403" | "406") => Ok(End::Unlinked),
+                    reason => Err(format!("the server refused the connection: {}", reason.unwrap_or("?")).into()),
+                }
+            }
+            _ => {}
+        }
     }
 }
 
@@ -95,38 +268,13 @@ fn run() -> Result<(), Failure> {
         (device.app_version_primary, device.app_version_secondary, device.app_version_tertiary) = (primary, secondary, tertiary);
     }
 
-    let socket = net::WebSocket::open(&BASE64_STANDARD.encode(random::<16>()?))?;
-    let mut session = Session { socket, frames: FrameDecoder::new(), write: None, idle: idle::Idle::new()? };
-    let payload = waproto::codec::client_payload_to_vec(&device.get_client_payload());
-    let mut handshake = XxHandshakeState::new(device.noise_key.clone(), payload, &WA_CONN_HEADER)?;
-    let hello = handshake.build_client_hello()?;
-    session.send_frame(&hello, Some(&WA_CONN_HEADER))?;
-    let answer = session.next_frame()?;
-    let finish = handshake.read_server_hello_and_build_client_finish(&answer)?;
-    session.send_frame(&finish, None)?;
-    let outcome = handshake.finish()?;
-    session.write = Some((outcome.write_cipher, 0));
-    let read = outcome.read_cipher;
-
-    let mut counter = 0u32;
     loop {
-        let mut frame = session.next_frame()?;
-        read.decrypt_in_place_with_counter(counter, &mut frame)?;
-        counter += 1;
-        let data = wacore_binary::util::unpack(&frame)?;
-        let node = wacore_binary::marshal::unmarshal_ref(&data)?.to_owned();
-        let Some(pairing) = node.get_optional_child("pair-device") else { continue };
-        if let Some(ack) = PairUtils::build_ack_node(&node) {
-            session.send_node(&ack)?;
-        }
-        let reference = pairing.get_optional_child("ref").and_then(|r| r.content.as_ref()).and_then(|content| match content {
-            wacore_binary::NodeContent::Bytes(bytes) => std::str::from_utf8(bytes).ok().map(str::to_string),
-            wacore_binary::NodeContent::String(text) => Some(text.to_string()),
-            _ => None,
-        });
-        if let Some(reference) = reference {
-            let state = DeviceState { identity_key: device.identity_key.clone(), noise_key: device.noise_key.clone(), adv_secret_key: device.adv_secret_key };
-            say(&["QR", &PairUtils::make_qr_data(&state, &reference, Default::default())]);
+        match serve(Session::open(&device)?, &store, &mut device)? {
+            End::Reconnect => {}
+            End::Unlinked => {
+                say(&["NOTICE", "Este aparelho foi desconectado da conta."]);
+                return Ok(());
+            }
         }
     }
 }

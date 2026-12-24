@@ -13,6 +13,10 @@ else
     core="$root/target/zapzap-engine"
     [ -x "$core" ] || core="$root/target/release/zapzap-engine"
     [ "$1" = "--live" ] && shift
+    if [ "$1" = "--lite" ]; then
+        core="$root/target/zapzap-lite"
+        shift
+    fi
 fi
 
 # Installed or unpacked from a release: the binaries sit next to this script.
