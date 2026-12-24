@@ -49,9 +49,9 @@ pub(crate) const ME: &str = "me";
 const SHOWN_REACTIONS: usize = 3;
 
 const RETRY_LIFETIME: u32 = 14 * 24 * 60 * 60;
-const ONLY_ON_PHONE: &str = "Mensagem disponível só no celular";
-const UNREADABLE: &str = "Não foi possível abrir esta mensagem";
-const UNSUPPORTED: &str = "Mensagem não suportada";
+pub(crate) const ONLY_ON_PHONE: &str = "Mensagem disponível só no celular";
+pub(crate) const UNREADABLE: &str = "Não foi possível abrir esta mensagem";
+pub(crate) const UNSUPPORTED: &str = "Mensagem não suportada";
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Incoming {
@@ -169,6 +169,26 @@ pub fn reactions_of(database: &Database, chat: &Jid, id: &str) -> Result<(String
     Ok((mine, pairs.join(" ")))
 }
 
+pub(crate) fn note_reaction(
+    database: &Database,
+    chat: &Jid,
+    id: &str,
+    person: &str,
+    emoji: &str,
+    ts: i64,
+) -> Result<bool> {
+    let key = chat.to_string();
+    let connection = database.lock();
+    let mut statement = connection.prepare(c"INSERT INTO reactions(chat, id, person, emoji, ts) SELECT ?1, ?2, ?3, ?4, ?5 WHERE EXISTS(SELECT 1 FROM messages WHERE chat=?1 AND id=?2) ON CONFLICT(chat, id, person) DO UPDATE SET emoji=excluded.emoji, ts=excluded.ts WHERE excluded.ts>=ts")?;
+    statement.bind_text(1, &key)?;
+    statement.bind_text(2, id)?;
+    statement.bind_text(3, person)?;
+    statement.bind_text(4, emoji)?;
+    statement.bind_id(5, seconds(ts))?;
+    statement.step()?;
+    Ok(changed(&connection))
+}
+
 pub(crate) fn react(
     database: &Database,
     chat: &Jid,
@@ -177,19 +197,8 @@ pub(crate) fn react(
     emoji: &str,
     ts: i64,
 ) -> Result<Option<Update>> {
-    let key = chat.to_string();
-    {
-        let connection = database.lock();
-        let mut statement = connection.prepare(c"INSERT INTO reactions(chat, id, person, emoji, ts) SELECT ?1, ?2, ?3, ?4, ?5 WHERE EXISTS(SELECT 1 FROM messages WHERE chat=?1 AND id=?2) ON CONFLICT(chat, id, person) DO UPDATE SET emoji=excluded.emoji, ts=excluded.ts WHERE excluded.ts>=ts")?;
-        statement.bind_text(1, &key)?;
-        statement.bind_text(2, id)?;
-        statement.bind_text(3, person)?;
-        statement.bind_text(4, emoji)?;
-        statement.bind_id(5, seconds(ts))?;
-        statement.step()?;
-        if !changed(&connection) {
-            return Ok(None);
-        }
+    if !note_reaction(database, chat, id, person, emoji, ts)? {
+        return Ok(None);
     }
     let (mine, counts) = reactions_of(database, chat, id)?;
     Ok(Some(Update::Reacted {
@@ -743,7 +752,7 @@ fn group_failure(error: &SignalProtocolError) -> Step {
     }
 }
 
-fn replied_id(message: &wa::Message) -> &str {
+pub(crate) fn replied_id(message: &wa::Message) -> &str {
     macro_rules! find {
         ($($field:ident),+) => {
             [$(message
@@ -768,7 +777,7 @@ fn replied_id(message: &wa::Message) -> &str {
     .unwrap_or_default()
 }
 
-fn text_of(message: &wa::Message) -> Option<Cow<'_, str>> {
+pub(crate) fn text_of(message: &wa::Message) -> Option<Cow<'_, str>> {
     if let Some(text) = message.text_content().or_else(|| message.get_caption()) {
         if !text.is_empty() {
             return Some(Cow::Borrowed(text));
@@ -824,7 +833,7 @@ pub(crate) fn changed(connection: &Connection) -> bool {
     unsafe { ffi::sqlite3_changes(connection.raw) > 0 }
 }
 
-fn seconds(ts: i64) -> u32 {
+pub(crate) fn seconds(ts: i64) -> u32 {
     ts.clamp(0, u32::MAX.into()) as u32
 }
 

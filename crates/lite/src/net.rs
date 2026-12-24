@@ -1,3 +1,4 @@
+use crate::history::Link;
 use rustls::pki_types::ServerName;
 use rustls::{ClientConfig, ClientConnection, RootCertStore, StreamOwned};
 use std::io::{self, Read, Write};
@@ -10,7 +11,7 @@ pub type Tls = StreamOwned<ClientConnection, TcpStream>;
 const HOST: &str = "web.whatsapp.com";
 const MAX_MESSAGE: usize = 1 << 20;
 
-fn connect() -> io::Result<Tls> {
+fn connect(host: &str) -> io::Result<Tls> {
     let provider = Arc::new(rustls::crypto::ring::default_provider());
     let roots = RootCertStore { roots: webpki_roots::TLS_SERVER_ROOTS.to_vec() };
     let mut config = ClientConfig::builder_with_provider(provider)
@@ -19,16 +20,22 @@ fn connect() -> io::Result<Tls> {
         .with_root_certificates(roots)
         .with_no_client_auth();
     config.max_fragment_size = Some(4096);
-    let name = ServerName::try_from(HOST).map_err(io::Error::other)?;
+    let name = ServerName::try_from(host.to_string()).map_err(io::Error::other)?;
     let mut connection = ClientConnection::new(Arc::new(config), name).map_err(io::Error::other)?;
     connection.set_buffer_limit(Some(8192));
-    let socket = TcpStream::connect((HOST, 443))?;
+    let socket = TcpStream::connect((host, 443))?;
     socket.set_read_timeout(Some(Duration::from_secs(30)))?;
     Ok(StreamOwned::new(connection, socket))
 }
 
+pub fn open_media(host: &str) -> io::Result<Link> {
+    let tls = connect(host)?;
+    let descriptor = std::os::fd::AsRawFd::as_raw_fd(&tls.sock);
+    Ok(Link { stream: Box::new(tls), descriptor })
+}
+
 pub fn latest_script() -> io::Result<String> {
-    let mut tls = connect()?;
+    let mut tls = connect(HOST)?;
     write!(tls, "GET /sw.js HTTP/1.1\r\nHost: {HOST}\r\nUser-Agent: Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36\r\nSec-Fetch-Site: none\r\nAccept: */*\r\nConnection: close\r\n\r\n")?;
     let mut body = Vec::new();
     let mut chunk = [0u8; 4096];
@@ -50,7 +57,7 @@ pub struct WebSocket(Tls);
 
 impl WebSocket {
     pub fn open(key: &str) -> io::Result<Self> {
-        let mut tls = connect()?;
+        let mut tls = connect(HOST)?;
         write!(tls, "GET /ws/chat HTTP/1.1\r\nHost: {HOST}\r\nOrigin: https://{HOST}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: {key}\r\nSec-WebSocket-Version: 13\r\n\r\n")?;
         let mut head = Vec::new();
         while !head.ends_with(b"\r\n\r\n") {

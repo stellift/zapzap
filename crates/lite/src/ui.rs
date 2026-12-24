@@ -1,3 +1,4 @@
+use crate::history;
 use crate::media;
 use crate::receive::{self, Incoming, Update};
 use crate::send::Progress;
@@ -18,7 +19,6 @@ pub struct Screen {
 
 impl Screen {
     pub fn new(database: &Database) -> Result<Self> {
-        database.lock().execute(c"CREATE TABLE IF NOT EXISTS names(jid TEXT PRIMARY KEY NOT NULL, name TEXT NOT NULL) WITHOUT ROWID")?;
         Ok(Screen { database: database.clone(), chats: Vec::new() })
     }
 
@@ -36,22 +36,13 @@ impl Screen {
     }
 
     fn name_of(&self, jid: &Jid) -> Result<String> {
-        if let Some(name) = self.rows(c"SELECT name FROM names WHERE jid=?1", Some(&jid.to_string()))?.pop() {
+        if let Some(name) = history::name_of(&self.database, jid)? {
             return Ok(name);
         }
         if jid.to_string().ends_with("@g.us") {
             return Ok("Grupo".into());
         }
         Ok(receive::phone_of(&self.database, jid)?.map_or_else(|| jid.user.to_string(), |phone| format!("+{phone}")))
-    }
-
-    fn remember(&self, jid: &Jid, name: &str) -> Result<()> {
-        let key = jid.to_string();
-        let connection = self.database.lock();
-        let mut statement = connection.prepare(c"INSERT OR REPLACE INTO names(jid, name) VALUES(?1, ?2)")?;
-        statement.bind_text(1, &key)?;
-        statement.bind_text(2, name)?;
-        statement.step().map(|_| ())
     }
 
     fn add(&mut self, jid: &Jid, time: &str) -> Result<usize> {
@@ -91,6 +82,11 @@ impl Screen {
         }
         say(&["OPEN"]);
         Ok(())
+    }
+
+    pub fn refresh(&self, chat: &Jid) -> Result<()> {
+        let last = self.rows(c"SELECT max(ts) FROM messages WHERE chat=?1", Some(&chat.to_string()))?.pop();
+        self.count(chat, &clock_at(last.and_then(|ts| ts.parse().ok()).unwrap_or(0)))
     }
 
     fn message(&self, index: &str, from_me: &str, ts: i64, id: &str, reply: &str, text: &str) -> Result<()> {
@@ -170,10 +166,7 @@ impl Screen {
                     say(&["REACTIONS", &index.to_string(), &id, &mine, &counts]);
                 }
             }
-            Update::Seen { chat } => {
-                let last = self.rows(c"SELECT max(ts) FROM messages WHERE chat=?1", Some(&chat.to_string()))?.pop();
-                self.count(&chat, &clock_at(last.and_then(|ts| ts.parse().ok()).unwrap_or(0)))?;
-            }
+            Update::Seen { chat } => self.refresh(&chat)?,
             Update::Moved { .. } => self.load()?,
         }
         Ok(())
@@ -181,9 +174,9 @@ impl Screen {
 
     fn show(&mut self, message: Incoming) -> Result<()> {
         if !message.from_me && !message.push_name.is_empty() {
-            self.remember(&message.sender, &message.push_name)?;
+            history::remember(&self.database, &message.sender, &message.push_name, history::PUSHED)?;
             if !message.is_group {
-                self.remember(&message.chat, &message.push_name)?;
+                history::remember(&self.database, &message.chat, &message.push_name, history::PUSHED)?;
             }
         }
         if !self.chats.contains(&message.chat) && self.chats.len() >= MAX_CHATS {

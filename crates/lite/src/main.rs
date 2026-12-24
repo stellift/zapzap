@@ -1,3 +1,4 @@
+mod history;
 mod idle;
 mod media;
 mod net;
@@ -68,12 +69,13 @@ struct Session<'a> {
     sent: u32,
     written: Instant,
     quiet: u32,
+    other: i32,
 }
 
 impl<'a> Session<'a> {
     fn open(device: &Device, input: &'a mut idle::Input) -> Result<Self, Failure> {
         let socket = net::WebSocket::open(&BASE64_STANDARD.encode(random::<16>()?))?;
-        let mut session = Session { socket, frames: FrameDecoder::new(), write: None, read: None, idle: idle::Idle::new()?, input, sent: 0, written: Instant::now(), quiet: 0 };
+        let mut session = Session { socket, frames: FrameDecoder::new(), write: None, read: None, idle: idle::Idle::new()?, input, sent: 0, written: Instant::now(), quiet: 0, other: -1 };
         let payload = waproto::codec::client_payload_to_vec(&device.get_client_payload());
         let mut handshake = XxHandshakeState::new(device.noise_key.clone(), payload, &WA_CONN_HEADER)?;
         let hello = handshake.build_client_hello()?;
@@ -99,18 +101,12 @@ impl<'a> Session<'a> {
                 if commands && self.input.has_line() {
                     return Ok(None);
                 }
-                let ready = self.idle.wait(self.socket.descriptor(), wait);
+                let ready = self.idle.wait(self.socket.descriptor(), self.other, wait);
                 if ready.input {
                     self.input.fill();
                 }
                 if ready.socket {
                     break;
-                }
-                if ready.input {
-                    continue;
-                }
-                if deadline.is_some_and(|at| Instant::now() >= at) {
-                    return Ok(None);
                 }
                 if self.written.elapsed() >= Duration::from_millis(KEEPALIVE_MS as u64) {
                     self.quiet += 1;
@@ -118,6 +114,15 @@ impl<'a> Session<'a> {
                         return Err("the connection went silent".into());
                     }
                     self.keepalive()?;
+                }
+                if ready.other {
+                    return Ok(None);
+                }
+                if ready.input {
+                    continue;
+                }
+                if deadline.is_some_and(|at| Instant::now() >= at) {
+                    return Ok(None);
                 }
             }
             self.quiet = 0;
@@ -298,10 +303,30 @@ fn pause(input: &mut idle::Input, idle: &idle::Idle, time: Duration, mut handle:
         if left.is_zero() {
             return;
         }
-        if idle.wait(-1, left.as_millis() as i32 + 1).input {
+        if idle.wait(-1, -1, left.as_millis() as i32 + 1).input {
             input.fill();
         }
     }
+}
+
+fn synced(session: &mut Session<'_>, store: &store::Store, screen: &mut ui::Screen, device: &mut Device, output: history::Output) -> Result<(), Failure> {
+    for node in &output.nodes {
+        session.send_node(node)?;
+    }
+    for event in output.events {
+        match event {
+            history::Event::Synced { .. } => screen.load()?,
+            history::Event::Named(jid) => screen.refresh(&jid)?,
+            history::Event::Me(name) => {
+                if device.push_name != name {
+                    device.push_name = name;
+                    save(store, device)?;
+                    session.send_node(&presence::available(&device.push_name))?;
+                }
+            }
+        }
+    }
+    Ok(())
 }
 
 const UPLOAD_ID: &str = "prekeys";
@@ -316,7 +341,7 @@ fn upload_keys(session: &mut Session<'_>, signal: &SignalStore, device: &Device)
     Ok(spec)
 }
 
-fn serve(mut session: Session<'_>, store: &store::Store, signal: &SignalStore, screen: &mut ui::Screen, outbox: &mut send::Outbox, device: &mut Device, delay: &mut Duration) -> Result<End, Failure> {
+fn serve(mut session: Session<'_>, store: &store::Store, signal: &SignalStore, screen: &mut ui::Screen, outbox: &mut send::Outbox, device: &mut Device, delay: &mut Duration, history: &mut history::History) -> Result<End, Failure> {
     let mut upload: Option<PreKeyUploadSpec> = None;
     let mut references: VecDeque<String> = VecDeque::new();
     let mut rotate: Option<Instant> = None;
@@ -330,7 +355,10 @@ fn serve(mut session: Session<'_>, store: &store::Store, signal: &SignalStore, s
             let output = outbox.tick(signal, device)?;
             deliver(&mut session, screen, output)?;
         }
-        let deadline = [rotate, outbox.deadline()].into_iter().flatten().min();
+        let output = history.step(signal, device)?;
+        synced(&mut session, store, screen, device, output)?;
+        session.other = history.descriptor().unwrap_or(-1);
+        let deadline = [rotate, outbox.deadline(), history.deadline()].into_iter().flatten().min();
         let Some(data) = session.next_node(deadline)? else {
             if rotate.is_none_or(|at| Instant::now() < at) {
                 continue;
@@ -400,6 +428,9 @@ fn serve(mut session: Session<'_>, store: &store::Store, signal: &SignalStore, s
                 screen.load()?;
                 let output = outbox.connected(signal, device)?;
                 deliver(&mut session, screen, output)?;
+                if device.pn.is_some() {
+                    history.connected();
+                }
             }
             "message" => match receive::receive(signal, device, &node) {
                 Ok(received) => {
@@ -454,6 +485,10 @@ fn serve(mut session: Session<'_>, store: &store::Store, signal: &SignalStore, s
             }
             _ => {}
         }
+        if matches!(node.tag.as_ref(), "message" | "iq" | "notification") {
+            let output = history.handle(signal, &node)?;
+            synced(&mut session, store, screen, device, output)?;
+        }
     }
 }
 
@@ -466,9 +501,11 @@ fn run() -> Result<(), Failure> {
     let mut device = load_device(&store)?;
     receive::create_tables(&database)?;
     database.lock().execute(media::SCHEMA)?;
+    history::create_tables(&database)?;
     send::create_tables(&database)?;
     let mut screen = ui::Screen::new(&database)?;
     let mut outbox = send::Outbox::new();
+    let mut history = history::History::new(directory.clone(), net::open_media);
     if device.pn.is_some() {
         screen.load()?;
     } else {
@@ -489,12 +526,14 @@ fn run() -> Result<(), Failure> {
                 versioned = true;
             }
             let session = Session::open(&device, &mut input)?;
-            serve(session, &store, &signal, &mut screen, &mut outbox, &mut device, &mut delay)
+            serve(session, &store, &signal, &mut screen, &mut outbox, &mut device, &mut delay, &mut history)
         })();
         outbox.disconnected();
+        history.disconnected();
         match attempt {
             Ok(End::Reconnect) => {}
             Ok(End::Unlinked) => {
+                history.forget();
                 store.forget_signal()?;
                 save(&store, &Device::new())?;
                 say(&["NOTICE", "Este aparelho foi desconectado da conta."]);

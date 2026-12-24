@@ -229,7 +229,7 @@ pub fn forget(database: &Database) -> Result<()> {
     database.lock().execute(FORGET)
 }
 
-enum Value<'a> {
+pub(crate) enum Value<'a> {
     Text(&'a str),
     Blob(&'a [u8]),
     Number(u32),
@@ -237,7 +237,7 @@ enum Value<'a> {
 
 use Value::{Blob, Number, Text};
 
-fn query<T>(
+pub(crate) fn query<T>(
     database: &Database,
     sql: &CStr,
     values: &[Value<'_>],
@@ -259,16 +259,16 @@ fn query<T>(
     Ok(rows)
 }
 
-fn run(database: &Database, sql: &CStr, values: &[Value<'_>]) -> Result<bool> {
+pub(crate) fn run(database: &Database, sql: &CStr, values: &[Value<'_>]) -> Result<bool> {
     query(database, sql, values, |_| ())?;
     Ok(changed(&database.lock()))
 }
 
-fn number(database: &Database, sql: &CStr, values: &[Value<'_>]) -> Result<Option<i64>> {
+pub(crate) fn number(database: &Database, sql: &CStr, values: &[Value<'_>]) -> Result<Option<i64>> {
     Ok(query(database, sql, values, |row| row.integer())?.pop())
 }
 
-fn texts(database: &Database, sql: &CStr, values: &[Value<'_>]) -> Result<Vec<String>> {
+pub(crate) fn texts(database: &Database, sql: &CStr, values: &[Value<'_>]) -> Result<Vec<String>> {
     query(database, sql, values, |row| {
         String::from_utf8_lossy(row.blob()).into_owned()
     })
@@ -309,7 +309,7 @@ fn forget_distribution(database: &Database, chat: &str) -> Result<()> {
     .map(|_| ())
 }
 
-fn is_own(device: &Device, jid: &Jid) -> bool {
+pub(crate) fn is_own(device: &Device, jid: &Jid) -> bool {
     device
         .pn
         .as_ref()
@@ -323,7 +323,7 @@ fn is_this_device(device: &Device, jid: &Jid) -> bool {
         .any(|own| own.user == jid.user && own.device == jid.device)
 }
 
-fn canonical(database: &Database, jid: &Jid) -> Result<Jid> {
+pub(crate) fn canonical(database: &Database, jid: &Jid) -> Result<Jid> {
     resolve(database, &jid.to_non_ad())
 }
 
@@ -971,7 +971,7 @@ impl Job {
     }
 }
 
-fn own_address(device: &Device, lid: bool) -> &Jid {
+pub(crate) fn own_address(device: &Device, lid: bool) -> &Jid {
     static NOBODY: std::sync::LazyLock<Jid> = std::sync::LazyLock::new(|| Jid::pn(""));
     let (first, second) = if lid {
         (&device.lid, &device.pn)
@@ -1646,7 +1646,7 @@ impl Outbox {
     }
 }
 
-fn attribute(node: &NodeRef<'_>, key: &str) -> Option<String> {
+pub(crate) fn attribute(node: &NodeRef<'_>, key: &str) -> Option<String> {
     node.get_attr(key).map(|value| value.as_str().into_owned())
 }
 
