@@ -1,4 +1,5 @@
 use super::{Screen, MAX_CHATS};
+use crate::appstate::{self, Event};
 use crate::history;
 use std::ffi::CStr;
 use std::process::{Command, Stdio};
@@ -130,6 +131,9 @@ impl Screen {
 
     pub fn notify(&self, chat: usize) -> Result<()> {
         let Some(jid) = self.chats.get(chat) else { return Ok(()) };
+        if appstate::muted(&self.database, jid)? {
+            return Ok(());
+        }
         let last = self.rows(c"SELECT text FROM messages WHERE chat=?1 AND from_me=0 ORDER BY ts DESC, id DESC LIMIT 1", Some(&jid.to_string()))?.pop();
         let Some(text) = last else { return Ok(()) };
         let body = text.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;");
@@ -138,6 +142,23 @@ impl Screen {
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .spawn();
+        Ok(())
+    }
+
+    pub fn follow(&mut self, event: Event) -> Result<()> {
+        match event {
+            Event::Loaded => self.load()?,
+            Event::Starred { chat, id, starred } => {
+                if let Some(index) = self.chats.iter().position(|known| *known == chat) {
+                    say(&["STARRED", &index.to_string(), &id, if starred { "1" } else { "0" }]);
+                }
+            }
+            Event::Muted { chat, muted } => {
+                if let Some(index) = self.chats.iter().position(|known| *known == chat) {
+                    say(&["MUTED", &index.to_string(), if muted { "1" } else { "0" }]);
+                }
+            }
+        }
         Ok(())
     }
 
@@ -150,6 +171,9 @@ impl Screen {
         let media = crate::media::of(&self.database, id)?;
         let text = media.as_ref().map_or(text, |media| &media.caption);
         say(&[kind, index, from_me, "0", &stamp_at(ts), id, reply, text]);
+        if appstate::starred(&self.database, id)? {
+            say(&["STARRED", index, id, "1"]);
+        }
         if let Some(media) = media {
             say(&["MEDIA", index, id, &media.kind.to_string(), &media.width.to_string(), &media.height.to_string(), &media.label]);
         }

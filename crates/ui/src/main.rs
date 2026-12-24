@@ -371,6 +371,12 @@ fn handle_line(line: &[u8], screen: &mut Screen, notice: &mut Notice, chat: &mut
                 chat.set_starred(chat_id, id, flag == b"1");
             }
         }
+        b"MUTED" => {
+            let mut parts = rest.splitn(2, |&b| b == b'\t');
+            if let (Some(chat_id), Some(flag)) = (parts.next().and_then(number), parts.next()) {
+                chat.set_silenced(chat_id, flag == b"1");
+            }
+        }
         b"REACTIONS" => {
             let mut parts = rest.splitn(4, |&b| b == b'\t');
             if let (Some(chat_id), Some(id), Some(mine), Some(counts)) = (parts.next().and_then(number), parts.next().and_then(text), parts.next().and_then(text), parts.next().and_then(text)) {

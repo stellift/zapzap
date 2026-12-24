@@ -1794,6 +1794,12 @@ impl Chat {
         }
     }
 
+    pub fn set_silenced(&mut self, chat: usize, silenced: bool) {
+        if chat < MAX_CHATS && self.conversations[chat].used {
+            self.conversations[chat].silenced = silenced;
+        }
+    }
+
     /// Puts `chat` at the top of the list.
     fn bump(&mut self, chat: usize) {
         self.conversations[chat].rank = self.next_live_rank;

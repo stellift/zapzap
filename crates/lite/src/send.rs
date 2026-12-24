@@ -44,7 +44,7 @@ use waproto::whatsapp as wa;
 use crate::receive::{self, changed, is_storage, lookup, now, phone_of, resolve};
 use crate::signal_store::{poll_ready, state_error, Database, SignalStore};
 
-mod actions;
+pub(crate) mod actions;
 pub(crate) mod reach;
 
 pub use actions::Action;
@@ -369,7 +369,7 @@ fn devices_of(database: &Database, person: &Jid) -> Result<Option<Vec<u16>>> {
         .map(|list| list.split(',').filter_map(|id| id.parse().ok()).collect()))
 }
 
-fn has_session(signal: &SignalStore, device: &Jid) -> Result<bool> {
+pub(crate) fn has_session(signal: &SignalStore, device: &Jid) -> Result<bool> {
     let resolved = resolve(signal.database(), device)?;
     if poll_ready(signal.has_session(&resolved.to_protocol_address()))?? {
         return Ok(true);
@@ -982,7 +982,7 @@ pub(crate) fn own_address(device: &Device, lid: bool) -> &Jid {
     first.as_ref().or(second.as_ref()).unwrap_or(&NOBODY)
 }
 
-fn wire_chat(database: &Database, device: &Device, chat: &Jid) -> Result<Jid> {
+pub(crate) fn wire_chat(database: &Database, device: &Device, chat: &Jid) -> Result<Jid> {
     wire_person(
         database,
         device,
@@ -1815,7 +1815,12 @@ pub(crate) mod tests {
             .unwrap()
         }
 
-        fn read(&self, node: &Node) -> Vec<Update> {
+        pub(crate) fn meet(&self, other: &mut Side) {
+            let there = other.device.lid.clone().unwrap();
+            install(&self.signal, &there, &other.bundle()).unwrap();
+        }
+
+        pub(crate) fn read(&self, node: &Node) -> Vec<Update> {
             receive::receive(&self.signal, &self.device, &node.as_node_ref())
                 .unwrap()
                 .updates

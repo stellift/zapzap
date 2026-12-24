@@ -1,3 +1,4 @@
+use crate::appstate;
 use crate::history;
 use crate::media;
 use crate::receive::{self, Incoming, Update};
@@ -55,6 +56,9 @@ impl Screen {
         self.chats.push(jid.clone());
         let index = self.chats.len() - 1;
         say(&["CHAT", &index.to_string(), "0", time, &self.name_of(jid)?, ""]);
+        if appstate::muted(&self.database, jid)? {
+            say(&["MUTED", &index.to_string(), "1"]);
+        }
         Ok(index)
     }
 

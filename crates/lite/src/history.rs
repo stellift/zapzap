@@ -14,7 +14,7 @@ use std::fs::File;
 use std::io::{self, BufRead, BufReader, BufWriter, Read, Write};
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
-use wacore::download::{DownloadUtils, MediaRoute, MediaType};
+use wacore::download::{DownloadUtils, Downloadable, MediaRoute, MediaType};
 use wacore::libsignal::protocol::error::Result;
 use wacore::libsignal::protocol::SignalProtocolError;
 use wacore::messages::is_sender_key_distribution_only;
@@ -197,19 +197,19 @@ impl Drop for Blob<'_> {
     }
 }
 
-fn broken(reason: &'static str) -> io::Error {
+pub(crate) fn broken(reason: &'static str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, reason)
 }
 
-struct Wire<R> {
+pub(crate) struct Wire<R> {
     input: R,
     position: u64,
 }
 
-struct Field {
-    number: u32,
-    value: u64,
-    bytes: bool,
+pub(crate) struct Field {
+    pub(crate) number: u32,
+    pub(crate) value: u64,
+    pub(crate) bytes: bool,
     varint: bool,
 }
 
@@ -250,7 +250,7 @@ impl Layer {
     }
 }
 
-fn put(into: &mut Vec<u8>, mut value: u64) {
+pub(crate) fn put(into: &mut Vec<u8>, mut value: u64) {
     while value > 0x7f {
         into.push(value as u8 | 0x80);
         value >>= 7;
@@ -259,7 +259,7 @@ fn put(into: &mut Vec<u8>, mut value: u64) {
 }
 
 impl<R: BufRead> Wire<R> {
-    fn new(input: R) -> Self {
+    pub(crate) fn new(input: R) -> Self {
         Wire { input, position: 0 }
     }
 
@@ -272,7 +272,7 @@ impl<R: BufRead> Wire<R> {
         Ok(Some(byte))
     }
 
-    fn varint(&mut self) -> io::Result<Option<u64>> {
+    pub(crate) fn varint(&mut self) -> io::Result<Option<u64>> {
         let mut value = 0u64;
         for index in 0..10 {
             let Some(byte) = self.byte()? else {
@@ -289,7 +289,7 @@ impl<R: BufRead> Wire<R> {
         Err(broken("oversized number"))
     }
 
-    fn next(&mut self, end: u64) -> io::Result<Option<Field>> {
+    pub(crate) fn next(&mut self, end: u64) -> io::Result<Option<Field>> {
         if self.position >= end {
             return match self.position == end {
                 true => Ok(None),
@@ -324,14 +324,14 @@ impl<R: BufRead> Wire<R> {
         Ok(Some(field))
     }
 
-    fn pass(&mut self, field: &Field) -> io::Result<()> {
+    pub(crate) fn pass(&mut self, field: &Field) -> io::Result<()> {
         match field.bytes {
             true => self.skip(field.value),
             false => Ok(()),
         }
     }
 
-    fn skip(&mut self, size: u64) -> io::Result<()> {
+    pub(crate) fn skip(&mut self, size: u64) -> io::Result<()> {
         self.copy(size, |_| Ok(()))
     }
 
@@ -354,7 +354,7 @@ impl<R: BufRead> Wire<R> {
         Ok(())
     }
 
-    fn bytes(&mut self, size: u64, limit: u64, into: &mut Vec<u8>) -> io::Result<bool> {
+    pub(crate) fn bytes(&mut self, size: u64, limit: u64, into: &mut Vec<u8>) -> io::Result<bool> {
         into.clear();
         if size > limit {
             self.skip(size)?;
@@ -437,7 +437,7 @@ struct Work {
     notice: Notice,
 }
 
-struct Fetch {
+pub(crate) struct Fetch {
     link: Link,
     head: Vec<u8>,
     started: bool,
@@ -538,7 +538,7 @@ impl History {
 
     pub fn descriptor(&self) -> Option<i32> {
         match &self.stage {
-            Stage::Fetch(_, _, fetch) => Some(fetch.link.descriptor),
+            Stage::Fetch(_, _, fetch) => Some(fetch.descriptor()),
             _ => None,
         }
     }
@@ -551,7 +551,7 @@ impl History {
             _ if self.retry.is_some() => self.retry,
             Stage::Connect(..) if !self.online => None,
             Stage::Choose if !self.online => None,
-            Stage::Fetch(_, _, fetch) if !fetch.full => Some(fetch.limit),
+            Stage::Fetch(_, _, fetch) => Some(fetch.deadline()),
             _ => Some(Instant::now()),
         };
         [asked, look, work].into_iter().flatten().min()
@@ -693,7 +693,12 @@ impl History {
         match stage {
             Stage::Idle => Ok(Stage::Idle),
             Stage::Choose => self.choose(database, device, output),
-            Stage::Connect(work, host) => match self.connect(&work, host) {
+            Stage::Connect(work, host) => match Fetch::begin(
+                self.open,
+                &work.notice.download,
+                host,
+                &self.encrypted(),
+            ) {
                 Ok(Some(fetch)) => Ok(Stage::Fetch(work, host, fetch)),
                 Ok(None) => self.later(work, "no server could be reached"),
                 Err(error) => {
@@ -837,36 +842,6 @@ impl History {
         }
     }
 
-    fn connect(&self, work: &Work, host: usize) -> io::Result<Option<Fetch>> {
-        let route = MediaRoute::default_hosts();
-        let Some(name) = route.hosts.get(host) else {
-            return Ok(None);
-        };
-        let name = name.hostname.clone();
-        let requests = DownloadUtils::prepare_download_requests(&work.notice.download, &route)
-            .map_err(io::Error::other)?;
-        let url = &requests[host].url;
-        let path = url
-            .strip_prefix("https://")
-            .and_then(|url| url.strip_prefix(name.as_str()))
-            .filter(|path| path.starts_with('/') && !path.contains(char::is_whitespace))
-            .ok_or_else(|| broken("strange history address"))?;
-        let mut link = (self.open)(&name)?;
-        let request = format!("GET {path} HTTP/1.1\r\nHost: {name}\r\nOrigin: https://web.whatsapp.com\r\nReferer: https://web.whatsapp.com/\r\nAccept: */*\r\nAccept-Encoding: identity\r\nConnection: close\r\n\r\n");
-        link.stream.write_all(request.as_bytes())?;
-        link.stream.flush()?;
-        Ok(Some(Fetch {
-            link,
-            head: Vec::new(),
-            started: false,
-            remaining: None,
-            received: 0,
-            full: false,
-            limit: Instant::now() + SILENCE,
-            file: private_file(&self.encrypted())?,
-        }))
-    }
-
     fn decrypt(&self, work: &Work) -> io::Result<()> {
         let key = work.notice.download.media_key.as_deref();
         let key = key.ok_or_else(|| broken("the history has no key"))?;
@@ -884,7 +859,7 @@ impl History {
     }
 }
 
-fn private_file(path: &std::path::Path) -> io::Result<File> {
+pub(crate) fn private_file(path: &std::path::Path) -> io::Result<File> {
     use std::os::unix::fs::OpenOptionsExt;
     File::options()
         .create(true)
@@ -904,7 +879,53 @@ fn readable(descriptor: i32) -> bool {
 }
 
 impl Fetch {
-    fn advance(&mut self) -> io::Result<bool> {
+    pub(crate) fn begin(
+        open: Open,
+        download: &dyn Downloadable,
+        host: usize,
+        path: &std::path::Path,
+    ) -> io::Result<Option<Self>> {
+        let route = MediaRoute::default_hosts();
+        let Some(name) = route.hosts.get(host) else {
+            return Ok(None);
+        };
+        let name = name.hostname.clone();
+        let requests = DownloadUtils::prepare_download_requests(download, &route)
+            .map_err(io::Error::other)?;
+        let url = &requests[host].url;
+        let address = url
+            .strip_prefix("https://")
+            .and_then(|url| url.strip_prefix(name.as_str()))
+            .filter(|path| path.starts_with('/') && !path.contains(char::is_whitespace))
+            .ok_or_else(|| broken("strange file address"))?;
+        let mut link = open(&name)?;
+        let request = format!("GET {address} HTTP/1.1\r\nHost: {name}\r\nOrigin: https://web.whatsapp.com\r\nReferer: https://web.whatsapp.com/\r\nAccept: */*\r\nAccept-Encoding: identity\r\nConnection: close\r\n\r\n");
+        link.stream.write_all(request.as_bytes())?;
+        link.stream.flush()?;
+        Ok(Some(Fetch {
+            link,
+            head: Vec::new(),
+            started: false,
+            remaining: None,
+            received: 0,
+            full: false,
+            limit: Instant::now() + SILENCE,
+            file: private_file(path)?,
+        }))
+    }
+
+    pub(crate) fn descriptor(&self) -> i32 {
+        self.link.descriptor
+    }
+
+    pub(crate) fn deadline(&self) -> Instant {
+        match self.full {
+            true => Instant::now(),
+            false => self.limit,
+        }
+    }
+
+    pub(crate) fn advance(&mut self) -> io::Result<bool> {
         if !self.full && !readable(self.link.descriptor) {
             return match self.limit <= Instant::now() {
                 true => Err(io::ErrorKind::TimedOut.into()),
@@ -1393,7 +1414,7 @@ fn shown(message: &mut wa::Message) -> bool {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use std::cell::RefCell;
     use std::net::{TcpListener, TcpStream};
@@ -1414,7 +1435,7 @@ mod tests {
         static HOSTS: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
     }
 
-    fn open(host: &str) -> io::Result<Link> {
+    pub(crate) fn open(host: &str) -> io::Result<Link> {
         HOSTS.with_borrow_mut(|hosts| hosts.push(host.into()));
         let answer = ANSWERS.with_borrow_mut(|answers| match answers.is_empty() {
             true => None,
@@ -1647,7 +1668,7 @@ mod tests {
         }
     }
 
-    fn answer(status: &str, body: &[u8]) -> Vec<u8> {
+    pub(crate) fn answer(status: &str, body: &[u8]) -> Vec<u8> {
         let mut answer = format!(
             "HTTP/1.1 {status}\r\nContent-Length: {}\r\n\r\n",
             body.len()
@@ -1657,7 +1678,7 @@ mod tests {
         answer
     }
 
-    fn answers(list: Vec<Vec<u8>>) {
+    pub(crate) fn answers(list: Vec<Vec<u8>>) {
         ANSWERS.with_borrow_mut(|answers| *answers = list);
         HOSTS.with_borrow_mut(Vec::clear);
     }

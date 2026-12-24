@@ -49,7 +49,7 @@ fn state_of(database: &Database, id: &str) -> Result<Option<i64>> {
     )
 }
 
-pub(super) fn wire_person(
+pub(crate) fn wire_person(
     database: &Database,
     device: &Device,
     lid: bool,

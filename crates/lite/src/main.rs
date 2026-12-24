@@ -1,3 +1,4 @@
+mod appstate;
 mod calls;
 mod history;
 mod idle;
@@ -292,10 +293,6 @@ fn command(signal: &SignalStore, device: &Device, screen: &mut ui::Screen, outbo
         Some(Command::ClearChat { chat }) => shown(screen.clear(chat, false)),
         Some(Command::DeleteChat { chat }) => shown(screen.clear(chat, true)),
         Some(Command::Notify { chat }) => shown(screen.notify(chat)),
-        Some(Command::Star { .. }) => {
-            say(&["STATUS", "Este motor ainda não favorita mensagens."]);
-            Default::default()
-        }
         Some(Command::MarkRead { chat }) => {
             let Some(to) = screen.chat(chat) else { return Default::default() };
             done(outbox.read(signal, device, &to))
@@ -344,6 +341,28 @@ fn synced(session: &mut Session<'_>, store: &store::Store, screen: &mut ui::Scre
         }
     }
     Ok(())
+}
+
+fn followed(session: &mut Session<'_>, screen: &mut ui::Screen, output: appstate::Output) -> Result<(), Failure> {
+    for node in &output.nodes {
+        session.send_node(node)?;
+    }
+    for event in output.events {
+        screen.follow(event)?;
+    }
+    Ok(())
+}
+
+fn setting(signal: &SignalStore, device: &Device, screen: &ui::Screen, settings: &mut appstate::AppState, line: &str) -> Option<appstate::Output> {
+    let result = match parse_command(line)? {
+        Command::Star { chat, id, starred } => settings.star(signal, device, &screen.chat(chat)?, &id, starred),
+        Command::Mute { chat, muted } => settings.mute(signal, device, &screen.chat(chat)?, muted),
+        _ => return None,
+    };
+    Some(result.unwrap_or_else(|error| {
+        eprintln!("cannot do that: {error}");
+        Default::default()
+    }))
 }
 
 fn ring(session: Option<&mut Session<'_>>, screen: &mut ui::Screen, output: calls::Output) -> Result<(), Failure> {
@@ -399,7 +418,7 @@ fn upload_keys(session: &mut Session<'_>, signal: &SignalStore, device: &Device)
     Ok(spec)
 }
 
-fn serve(mut session: Session<'_>, store: &store::Store, signal: &SignalStore, screen: &mut ui::Screen, outbox: &mut send::Outbox, device: &mut Device, delay: &mut Duration, history: &mut history::History, calls: &mut calls::Calls) -> Result<End, Failure> {
+fn serve(mut session: Session<'_>, store: &store::Store, signal: &SignalStore, screen: &mut ui::Screen, outbox: &mut send::Outbox, device: &mut Device, delay: &mut Duration, history: &mut history::History, calls: &mut calls::Calls, settings: &mut appstate::AppState) -> Result<End, Failure> {
     let mut upload: Option<PreKeyUploadSpec> = None;
     let mut references: VecDeque<String> = VecDeque::new();
     let mut rotate: Option<Instant> = None;
@@ -408,6 +427,10 @@ fn serve(mut session: Session<'_>, store: &store::Store, signal: &SignalStore, s
         while let Some(line) = session.input.line() {
             if let Some(output) = call_command(signal, device, screen, calls, &line) {
                 ring(Some(&mut session), screen, output)?;
+                continue;
+            }
+            if let Some(output) = setting(signal, device, screen, settings, &line) {
+                followed(&mut session, screen, output)?;
                 continue;
             }
             let output = command(signal, device, screen, outbox, &line);
@@ -419,10 +442,12 @@ fn serve(mut session: Session<'_>, store: &store::Store, signal: &SignalStore, s
         }
         let output = history.step(signal, device)?;
         synced(&mut session, store, screen, device, output)?;
+        let output = settings.step(signal, device)?;
+        followed(&mut session, screen, output)?;
         let output = calls.step();
         ring(Some(&mut session), screen, output)?;
-        session.others = [history.descriptor().unwrap_or(-1), calls.descriptor().unwrap_or(-1)];
-        let deadline = [rotate, outbox.deadline(), history.deadline(), calls.deadline()].into_iter().flatten().min();
+        session.others = [history.descriptor().or(settings.descriptor()).unwrap_or(-1), calls.descriptor().unwrap_or(-1)];
+        let deadline = [rotate, outbox.deadline(), history.deadline(), calls.deadline(), settings.deadline()].into_iter().flatten().min();
         let Some(data) = session.next_node(deadline)? else {
             if rotate.is_none_or(|at| Instant::now() < at) {
                 continue;
@@ -494,6 +519,7 @@ fn serve(mut session: Session<'_>, store: &store::Store, signal: &SignalStore, s
                 deliver(&mut session, screen, output)?;
                 if device.pn.is_some() {
                     history.connected();
+                    settings.connected();
                 }
                 let output = calls.connected();
                 ring(Some(&mut session), screen, output)?;
@@ -558,6 +584,8 @@ fn serve(mut session: Session<'_>, store: &store::Store, signal: &SignalStore, s
         if matches!(node.tag.as_ref(), "message" | "iq" | "notification") {
             let output = history.handle(signal, &node)?;
             synced(&mut session, store, screen, device, output)?;
+            let output = settings.handle(signal, &node)?;
+            followed(&mut session, screen, output)?;
         }
     }
 }
@@ -572,11 +600,13 @@ fn run() -> Result<(), Failure> {
     receive::create_tables(&database)?;
     database.lock().execute(media::SCHEMA)?;
     history::create_tables(&database)?;
+    appstate::create_tables(&database)?;
     send::create_tables(&database)?;
     let mut screen = ui::Screen::new(&database)?;
     let mut outbox = send::Outbox::new();
     let mut history = history::History::new(directory.clone(), net::open_media);
     let mut calls = calls::Calls::new(calls::program());
+    let mut settings = appstate::AppState::new(directory.clone(), net::open_media);
     if device.pn.is_some() {
         screen.load()?;
     } else {
@@ -597,10 +627,11 @@ fn run() -> Result<(), Failure> {
                 versioned = true;
             }
             let session = Session::open(&device, &mut input)?;
-            serve(session, &store, &signal, &mut screen, &mut outbox, &mut device, &mut delay, &mut history, &mut calls)
+            serve(session, &store, &signal, &mut screen, &mut outbox, &mut device, &mut delay, &mut history, &mut calls, &mut settings)
         })();
         outbox.disconnected();
         history.disconnected();
+        settings.disconnected();
         let output = calls.disconnected();
         ring(None, &mut screen, output)?;
         match attempt {
@@ -630,9 +661,18 @@ fn run() -> Result<(), Failure> {
                             eprintln!("{error}");
                         }
                     }
-                    None => {
-                        command(&signal, &device, &mut screen, &mut outbox, line);
-                    }
+                    None => match setting(&signal, &device, &screen, &mut settings, line) {
+                        Some(output) => {
+                            for event in output.events {
+                                if let Err(error) = screen.follow(event) {
+                                    eprintln!("{error}");
+                                }
+                            }
+                        }
+                        None => {
+                            command(&signal, &device, &mut screen, &mut outbox, line);
+                        }
+                    },
                 },
                 None => {
                     let output = calls.step();
