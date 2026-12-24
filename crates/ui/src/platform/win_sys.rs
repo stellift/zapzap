@@ -251,5 +251,11 @@ pub fn monotonic_ms() -> i64 {
     unsafe { GetTickCount64() as i64 }
 }
 
+pub fn has_pending(_fd: i32) -> bool {
+    false
+}
+
 /// Windows trims a process's pages on its own.
 pub fn drop_idle_file_pages() {}
+
+pub fn release(_buffer: *const u8, _len: usize) {}

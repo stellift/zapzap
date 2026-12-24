@@ -425,6 +425,9 @@ unsafe fn run(envp: *const *const u8) -> ! {
         let ticking = chat.call_ticking();
         let blinking = matches!(screen, Screen::Chat) && chat.editing() && chat.window_focused;
         let timeout = if blinking { CARET_BLINK_MS } else if ticking { 1000 } else { -1 };
+        if !(stdin_open && sys::has_pending(STDIN)) && !window.has_pending() {
+            sys::drop_idle_file_pages();
+        }
         let (window_ready, stdin_ready) = sys::wait_readable(window.fd(), if stdin_open { STDIN } else { -1 }, timeout);
         if timeout >= 0 && !window_ready && !stdin_ready {
             if ticking {
@@ -726,7 +729,8 @@ unsafe fn run(envp: *const *const u8) -> ! {
         }
         chat.request_older_if_top();
         chat.request_thumbs();
-        if dirty {
+        if dirty && !(stdin_open && sys::has_pending(STDIN)) {
+            view::new_frame();
             let drawn_width = (width as usize).min(MAX_WIDTH);
             let max_rows = window.max_rows(drawn_width as u32).min(BAND_ROWS);
             let band = &mut *core::ptr::addr_of_mut!(BAND);
@@ -738,7 +742,7 @@ unsafe fn run(envp: *const *const u8) -> ! {
                 window.present(&band[..drawn_width * rows], drawn_width as u32, y0 as u32, rows as u32);
             }
             dirty = false;
-            sys::drop_idle_file_pages();
+            sys::release(band.as_ptr().cast(), core::mem::size_of_val(band));
         }
     }
 }

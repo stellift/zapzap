@@ -5,7 +5,10 @@ use crate::font;
 use crate::platform::{sys, EditKey, Key};
 
 pub const MAX_CHATS: usize = 48;
-pub const MAX_MESSAGES: usize = 512;
+pub const MAX_MESSAGES: usize = 384;
+const TEXT_POOL: usize = 48 * 1024;
+static mut TEXTS: [u8; TEXT_POOL] = [0; TEXT_POOL];
+static mut DRAFTS: [[u8; MESSAGE_CAPACITY]; MAX_CHATS] = [[0; MESSAGE_CAPACITY]; MAX_CHATS];
 const FIND_CAPACITY: usize = 48;
 /// WhatsApp's message ids are shorter than this; a longer one is cut.
 /// Sends `head`, the two-digit number of `chat` and `tail` to the core.
@@ -42,7 +45,7 @@ pub const THUMB_SIDE: usize = 48;
 
 /// Height of a row of the favourite messages panel.
 pub const STARRED_ROW_H: i32 = 76;
-pub const ID_CAPACITY: usize = 64;
+pub const ID_CAPACITY: usize = 32;
 /// Height a quoted message adds to a bubble.
 pub const QUOTE_H: i32 = 44;
 /// The row a group message has for the name of who wrote it.
@@ -317,7 +320,6 @@ pub struct Conversation {
     time: [u8; TIME_CAPACITY],
     time_len: u8,
     /// What was being typed when the user left this conversation; the open one keeps it in `Chat::draft`.
-    draft: [u8; MESSAGE_CAPACITY],
     draft_len: u16,
     /// Notifications are off for it.
     pub silenced: bool,
@@ -325,7 +327,7 @@ pub struct Conversation {
 
 impl Conversation {
     const EMPTY: Conversation =
-        Conversation { used: false, rank: 0, unread: 0, name: [0; NAME_CAPACITY], name_len: 0, status: [0; STATUS_CAPACITY], status_len: 0, time: [0; TIME_CAPACITY], time_len: 0, draft: [0; MESSAGE_CAPACITY], draft_len: 0, silenced: false };
+        Conversation { used: false, rank: 0, unread: 0, name: [0; NAME_CAPACITY], name_len: 0, status: [0; STATUS_CAPACITY], status_len: 0, time: [0; TIME_CAPACITY], time_len: 0, draft_len: 0, silenced: false };
 
     pub fn name(&self) -> &str {
         core::str::from_utf8(&self.name[..self.name_len as usize]).unwrap_or("")
@@ -653,7 +655,9 @@ pub struct Message {
     len: u16,
     /// Height of the bubble at the current window width; see `Chat::resize`.
     height: u16,
-    text: [u8; MESSAGE_CAPACITY],
+    start: u32,
+    width: u16,
+    time_inline: bool,
     /// The connection's id for the message (empty until it is known), and the id of the message it answers.
     id: [u8; ID_CAPACITY],
     id_len: u8,
@@ -685,10 +689,11 @@ pub struct Message {
 }
 
 impl Message {
-    pub const EMPTY: Message = Message { chat: 0, outgoing: false, delivery: Delivery::Sent, time: [0; 5], len: 0, height: 0, text: [0; MESSAGE_CAPACITY], id: [0; ID_CAPACITY], id_len: 0, reply: [0; ID_CAPACITY], reply_len: 0, tally: [0; TALLY], counts: [0; TALLY], mine: 0, deleted: false, starred: false, day: 0, kind: 0, media_w: 0, media_h: 0, label: [0; LABEL_CAPACITY], label_len: 0, author: [0; NAME_CAPACITY], author_len: 0, thumb: 0, slot: 0 };
+    pub const EMPTY: Message = Message { chat: 0, outgoing: false, delivery: Delivery::Sent, time: [0; 5], len: 0, height: 0, start: 0, width: 0, time_inline: false, id: [0; ID_CAPACITY], id_len: 0, reply: [0; ID_CAPACITY], reply_len: 0, tally: [0; TALLY], counts: [0; TALLY], mine: 0, deleted: false, starred: false, day: 0, kind: 0, media_w: 0, media_h: 0, label: [0; LABEL_CAPACITY], label_len: 0, author: [0; NAME_CAPACITY], author_len: 0, thumb: 0, slot: 0 };
 
     pub fn text(&self) -> &str {
-        core::str::from_utf8(&self.text[..self.len as usize]).unwrap_or("")
+        let bytes = unsafe { core::slice::from_raw_parts(core::ptr::addr_of!(TEXTS).cast::<u8>().add(self.start as usize), self.len as usize) };
+        core::str::from_utf8(bytes).unwrap_or("")
     }
 
     pub fn author(&self) -> &str {
@@ -902,6 +907,7 @@ pub struct Chat {
     live: bool,
     /// Kept apart from `Chat` (see `messages_buffer`).
     messages: &'static mut [Message; MAX_MESSAGES],
+    text_used: usize,
     message_count: usize,
     text_limit: i32,
     window_height: i32,
@@ -1182,6 +1188,7 @@ impl Chat {
             pending_accent: None,
             live: false,
             messages,
+            text_used: 0,
             message_count: 0,
             text_limit: 0,
             window_height: 0,
@@ -1204,6 +1211,7 @@ impl Chat {
         self.next_history_rank = HISTORY_RANK;
         self.next_live_rank = LIVE_RANK;
         self.message_count = 0;
+        self.text_used = 0;
         self.older_asked = 0;
         self.exhausted = 0;
         self.thumb_asked = 0;
@@ -2116,6 +2124,53 @@ impl Chat {
         self.text_limit
     }
 
+    fn make_room(&mut self, len: usize) {
+        if self.text_used + len <= TEXT_POOL {
+            return;
+        }
+        let mut live: usize = self.messages[..self.message_count].iter().map(|m| m.len as usize).sum();
+        let mut dropped = 0;
+        while dropped < self.message_count && live + len > TEXT_POOL * 3 / 4 {
+            live -= self.messages[dropped].len as usize;
+            dropped += 1;
+        }
+        if dropped > 0 {
+            self.messages.rotate_left(dropped);
+            self.message_count -= dropped;
+            self.flash = None;
+            self.message_menu = None;
+            self.hover = None;
+        }
+        let mut order = [0u16; MAX_MESSAGES];
+        for (at, slot) in order.iter_mut().enumerate() {
+            *slot = at as u16;
+        }
+        let order = &mut order[..self.message_count];
+        order.sort_unstable_by_key(|&index| self.messages[index as usize].start);
+        let texts = unsafe { &mut *core::ptr::addr_of_mut!(TEXTS) };
+        let mut used = 0;
+        for &index in order.iter() {
+            let message = &mut self.messages[index as usize];
+            let (start, len) = (message.start as usize, message.len as usize);
+            texts.copy_within(start..start + len, used);
+            message.start = used as u32;
+            used += len;
+        }
+        self.text_used = used;
+    }
+
+    fn set_message_text(&mut self, index: usize, text: &[u8]) {
+        let texts = unsafe { &mut *core::ptr::addr_of_mut!(TEXTS) };
+        let message = &mut self.messages[index];
+        if text.len() > message.len as usize {
+            message.start = self.text_used as u32;
+            self.text_used += text.len();
+        }
+        let start = message.start as usize;
+        texts[start..start + text.len()].copy_from_slice(text);
+        message.len = text.len() as u16;
+    }
+
     fn push_message(&mut self, chat: usize, outgoing: bool, delivery: Delivery, text: &str, time: [u8; 5], day: u16, id: &str, reply: &str) {
         if self.message_count == MAX_MESSAGES {
             self.messages.rotate_left(1);
@@ -2125,13 +2180,13 @@ impl Chat {
         while !text.is_char_boundary(end) {
             end -= 1;
         }
+        self.make_room(end);
         let message = &mut self.messages[self.message_count];
         message.chat = chat as u8;
         message.outgoing = outgoing;
         message.delivery = delivery;
         message.time = time;
-        message.len = end as u16;
-        message.text[..end].copy_from_slice(&text.as_bytes()[..end]);
+        message.len = 0;
         store_id(&mut message.id, &mut message.id_len, id);
         store_id(&mut message.reply, &mut message.reply_len, reply);
         message.tally = [0; TALLY];
@@ -2146,6 +2201,7 @@ impl Chat {
         message.thumb = 0;
         let index = self.message_count;
         self.message_count += 1;
+        self.set_message_text(index, &text.as_bytes()[..end]);
         self.recompute_height(index);
     }
 
@@ -2163,6 +2219,11 @@ impl Chat {
 
     /// The bubble of `message`: its text and what goes with it, with a row on top for a group's author.
     pub fn shape_of(&self, message: &Message) -> BubbleShape {
+        let reactions = if message.tally[0] != 0 { REACTION_H } else { 0 };
+        BubbleShape { width: message.width as i32, height: message.height as i32 - reactions, time_inline: message.time_inline }
+    }
+
+    fn measure_shape(&self, message: &Message) -> BubbleShape {
         let mut shape = bubble_shape(message.text(), message.time(), message.outgoing, message.starred, self.text_limit, self.quote_width_of(message), message.block());
         if message.author_len > 0 {
             shape.height += AUTHOR_H;
@@ -2173,9 +2234,12 @@ impl Chat {
 
     /// The height message `index` takes: its bubble, the quote it holds and the reactions under it.
     fn recompute_height(&mut self, index: usize) {
-        let shape = self.shape_of(&self.messages[index]);
-        let reactions = if self.messages[index].tally[0] != 0 { REACTION_H } else { 0 };
-        self.messages[index].height = (shape.height + reactions) as u16;
+        let shape = self.measure_shape(&self.messages[index]);
+        let message = &mut self.messages[index];
+        let reactions = if message.tally[0] != 0 { REACTION_H } else { 0 };
+        message.height = (shape.height + reactions) as u16;
+        message.width = shape.width as u16;
+        message.time_inline = shape.time_inline;
     }
 
     /// The message of `chat` with connection id `id`.
@@ -2224,11 +2288,14 @@ impl Chat {
 
     /// Message `id` of `chat` was deleted for everyone (by us, or by the other side).
     pub fn mark_deleted(&mut self, chat: usize, id: &str, by_me: bool) {
-        let Some(index) = self.message_with_id(chat as u8, id) else { return };
+        if self.message_with_id(chat as u8, id).is_none() {
+            return;
+        }
         let text = if by_me { "Você apagou esta mensagem" } else { "Esta mensagem foi apagada" };
+        self.make_room(text.len());
+        let Some(index) = self.message_with_id(chat as u8, id) else { return };
+        self.set_message_text(index, text.as_bytes());
         let message = &mut self.messages[index];
-        message.len = text.len() as u16;
-        message.text[..text.len()].copy_from_slice(text.as_bytes());
         message.deleted = true;
         message.tally = [0; TALLY];
         message.counts = [0; TALLY];
@@ -2245,7 +2312,7 @@ impl Chat {
             return;
         }
         let len = message.len as usize;
-        self.forward_text[..len].copy_from_slice(&message.text[..len]);
+        self.forward_text[..len].copy_from_slice(message.text().as_bytes());
         self.forward_len = len;
         self.forward_scroll = 0;
         self.forward_open = true;
@@ -2517,15 +2584,18 @@ impl Chat {
     /// for its id says so, and takes a stand-in id so the next `SENT` does not land on it.
     pub fn send_failed(&mut self, chat: usize) {
         const PREFIX: &[u8] = "Não enviada: ".as_bytes();
+        self.make_room(MESSAGE_CAPACITY);
         let Some(index) = self.messages[..self.message_count].iter().position(|m| m.chat as usize == chat && m.outgoing && m.id_len == 0) else { return };
-        let message = &mut self.messages[index];
-        let mut end = (message.len as usize).min(MESSAGE_CAPACITY - PREFIX.len());
-        while !message.text().is_char_boundary(end) {
+        let old = self.messages[index].text();
+        let mut end = old.len().min(MESSAGE_CAPACITY - PREFIX.len());
+        while !old.is_char_boundary(end) {
             end -= 1;
         }
-        message.text.copy_within(..end, PREFIX.len());
-        message.text[..PREFIX.len()].copy_from_slice(PREFIX);
-        message.len = (PREFIX.len() + end) as u16;
+        let mut marked = [0u8; MESSAGE_CAPACITY];
+        marked[..PREFIX.len()].copy_from_slice(PREFIX);
+        marked[PREFIX.len()..PREFIX.len() + end].copy_from_slice(&old.as_bytes()[..end]);
+        self.set_message_text(index, &marked[..PREFIX.len() + end]);
+        let message = &mut self.messages[index];
         store_id(&mut message.id, &mut message.id_len, "!");
         message.deleted = true;
         message.delivery = Delivery::Failed;
@@ -2609,7 +2679,9 @@ impl Chat {
         if !message.outgoing || message.deleted || message.id_len == 0 {
             return;
         }
-        let (id, len, text, text_len) = (message.id, message.id_len, message.text, message.len as usize);
+        let (id, len, text_len) = (message.id, message.id_len, message.len as usize);
+        let mut text = [0u8; MESSAGE_CAPACITY];
+        text[..text_len].copy_from_slice(message.text().as_bytes());
         self.cancel_reply();
         self.reply_to = id;
         self.reply_to_len = len;
@@ -2623,6 +2695,7 @@ impl Chat {
     fn finish_edit(&mut self) {
         let (id, id_len, len) = (self.reply_to, self.reply_to_len as usize, self.draft.len);
         let Ok(id) = core::str::from_utf8(&id[..id_len]) else { return };
+        self.make_room(len);
         if let Some(index) = self.message_with_id(self.selected as u8, id) {
             let mut line = [0u8; MESSAGE_CAPACITY + ID_CAPACITY + 16];
             let head = write_send_head(&mut line, b"EDIT\t", self.selected);
@@ -2632,9 +2705,8 @@ impl Chat {
             line[head..head + len].copy_from_slice(&self.draft.bytes[..len]);
             line[head + len] = b'\n';
             sys::write_all(1, &line[..head + len + 1]);
-            let message = &mut self.messages[index];
-            message.text[..len].copy_from_slice(&self.draft.bytes[..len]);
-            message.len = len as u16;
+            let bytes = self.draft.bytes;
+            self.set_message_text(index, &bytes[..len]);
             self.recompute_height(index);
         }
         self.cancel_reply();
@@ -2643,17 +2715,16 @@ impl Chat {
 
     /// The core says message `id` of `chat` now reads `text` (the other side edited it).
     pub fn set_text(&mut self, chat: usize, id: &str, text: &str) {
-        let Some(index) = self.message_with_id(chat as u8, id) else { return };
-        if self.messages[index].deleted {
-            return;
-        }
         let mut end = text.len().min(MESSAGE_CAPACITY);
         while !text.is_char_boundary(end) {
             end -= 1;
         }
-        let message = &mut self.messages[index];
-        message.text[..end].copy_from_slice(&text.as_bytes()[..end]);
-        message.len = end as u16;
+        self.make_room(end);
+        let Some(index) = self.message_with_id(chat as u8, id) else { return };
+        if self.messages[index].deleted {
+            return;
+        }
+        self.set_message_text(index, &text.as_bytes()[..end]);
         self.recompute_height(index);
     }
 
@@ -2811,7 +2882,8 @@ impl Chat {
             return self.draft.text();
         }
         let conversation = &self.conversations[index];
-        core::str::from_utf8(&conversation.draft[..conversation.draft_len as usize]).unwrap_or("")
+        let drafts = unsafe { &*core::ptr::addr_of!(DRAFTS) };
+        core::str::from_utf8(&drafts[index][..conversation.draft_len as usize]).unwrap_or("")
     }
 
     /// Puts the text being typed away with the open conversation, and takes out the new one's.
@@ -2819,7 +2891,8 @@ impl Chat {
     fn stash_draft(&mut self) {
         if self.open {
             let (len, previous) = (self.draft.len.min(MESSAGE_CAPACITY - 1), self.selected);
-            self.conversations[previous].draft[..len].copy_from_slice(&self.draft.bytes[..len]);
+            let drafts = unsafe { &mut *core::ptr::addr_of_mut!(DRAFTS) };
+            drafts[previous][..len].copy_from_slice(&self.draft.bytes[..len]);
             self.conversations[previous].draft_len = len as u16;
         }
     }
@@ -2849,7 +2922,7 @@ impl Chat {
         self.forget_history();
         self.stash_draft();
         self.draft.clear();
-        let stored = self.conversations[next].draft;
+        let stored = unsafe { (*core::ptr::addr_of!(DRAFTS))[next] };
         let len = self.conversations[next].draft_len as usize;
         self.draft.set(&stored[..len]);
         self.conversations[next].draft_len = 0;

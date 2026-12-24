@@ -1778,6 +1778,47 @@ pub fn in_picker(x: i32, y: i32, window_w: i32, window_h: i32) -> bool {
     x >= px && x < px + w && y >= py && y < py + h
 }
 
+const WRAPS: usize = 8;
+const WRAP_LINES: usize = 96;
+
+#[derive(Clone, Copy)]
+struct Wrap {
+    text: usize,
+    len: usize,
+    count: usize,
+    lines: [(u16, u16); WRAP_LINES],
+}
+
+static mut WRAPPED: [Wrap; WRAPS] = [Wrap { text: 0, len: 0, count: 0, lines: [(0, 0); WRAP_LINES] }; WRAPS];
+static mut NEXT_WRAP: usize = 0;
+
+pub fn new_frame() {
+    let wraps = unsafe { &mut *core::ptr::addr_of_mut!(WRAPPED) };
+    for wrap in wraps {
+        wrap.len = 0;
+    }
+}
+
+fn wrapped(text: &str, limit: i32) -> impl Iterator<Item = &str> {
+    let wraps = unsafe { &mut *core::ptr::addr_of_mut!(WRAPPED) };
+    let found = wraps.iter().position(|wrap| wrap.len == text.len() && wrap.text == text.as_ptr() as usize);
+    let at = found.unwrap_or_else(|| {
+        let next = unsafe { &mut *core::ptr::addr_of_mut!(NEXT_WRAP) };
+        let at = *next;
+        *next = (at + 1) % WRAPS;
+        let wrap = &mut wraps[at];
+        (wrap.text, wrap.len, wrap.count) = (text.as_ptr() as usize, text.len(), 0);
+        for line in font::lines(text, BODY, limit).take(WRAP_LINES) {
+            let start = line.as_ptr() as usize - text.as_ptr() as usize;
+            wrap.lines[wrap.count] = (start as u16, (start + line.len()) as u16);
+            wrap.count += 1;
+        }
+        at
+    });
+    let wrap = &wraps[at];
+    wrap.lines[..wrap.count].iter().map(move |&(start, end)| &text[start as usize..end as usize])
+}
+
 fn bubble(c: &mut Canvas, x0: i32, y: i32, message: &crate::chat::Message, starts_run: bool, text_limit: i32, chat: &Chat) {
     let shape = chat.shape_of(message);
     // The reactions pill hangs below the bubble, so its rows count too.
@@ -1827,7 +1868,7 @@ fn bubble(c: &mut Canvas, x0: i32, y: i32, message: &crate::chat::Message, start
     } else {
         quote_offset
     };
-    for (index, line) in font::lines(message.text(), BODY, text_limit).enumerate() {
+    for (index, line) in wrapped(message.text(), text_limit).enumerate() {
         let baseline = y + BUBBLE_PAD_Y + 14 + quote_offset + index as i32 * LINE_HEIGHT;
         // What the find bar looks for is marked behind the text.
         let mut from = 0;

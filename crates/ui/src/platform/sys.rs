@@ -198,7 +198,22 @@ pub fn monotonic_ms() -> i64 {
 /// icons in the read-only data, and the code). They come back from the page cache on the next use, one
 /// fault-around window at a time, so what stays resident between frames is what a frame really touches.
 /// The page cache keeps the file (shared, evictable); this only stops the process from holding it.
+pub fn release(buffer: *const u8, len: usize) {
+    let start = (buffer as usize + 4095) & !4095;
+    let end = (buffer as usize + len) & !4095;
+    if start < end {
+        syscall3(SYS_MADVISE, start, end - start, MADV_DONTNEED);
+    }
+}
+
+fn release_stack() {
+    let here = 0u8;
+    let top = (core::hint::black_box(&here) as *const u8 as usize - 4096) & !4095;
+    syscall3(SYS_MADVISE, top - 64 * 1024, 64 * 1024, MADV_DONTNEED);
+}
+
 pub fn drop_idle_file_pages() {
+    release_stack();
     let mut maps = [0u8; 4096];
     let fd = syscall3(SYS_OPEN, b"/proc/self/maps\0".as_ptr() as usize, 0, 0);
     if fd < 0 {
