@@ -6,6 +6,7 @@ mod media;
 mod net;
 mod number;
 mod older;
+mod pace;
 mod prekeys;
 mod presence;
 mod receive;
@@ -38,8 +39,6 @@ type Failure = Box<dyn std::error::Error>;
 
 const KEEPALIVE_MS: i32 = 25_000;
 const SERVER: &str = "s.whatsapp.net";
-const FIRST_DELAY: Duration = Duration::from_secs(1);
-const LONGEST_DELAY: Duration = Duration::from_secs(30);
 
 fn random<const N: usize>() -> io::Result<[u8; N]> {
     let mut bytes = [0; N];
@@ -490,7 +489,7 @@ fn upload_keys(session: &mut Session<'_>, signal: &SignalStore, device: &Device)
     Ok(spec)
 }
 
-fn serve(mut session: Session<'_>, store: &store::Store, signal: &SignalStore, screen: &mut ui::Screen, outbox: &mut send::Outbox, device: &mut Device, delay: &mut Duration, history: &mut history::History, calls: &mut calls::Calls, settings: &mut appstate::AppState, older: &mut older::Older, numbers: &mut number::Numbers) -> Result<End, Failure> {
+fn serve(mut session: Session<'_>, store: &store::Store, signal: &SignalStore, screen: &mut ui::Screen, outbox: &mut send::Outbox, device: &mut Device, pace: &mut pace::Pace, history: &mut history::History, calls: &mut calls::Calls, settings: &mut appstate::AppState, older: &mut older::Older, numbers: &mut number::Numbers) -> Result<End, Failure> {
     let mut upload: Option<PreKeyUploadSpec> = None;
     let mut references: VecDeque<String> = VecDeque::new();
     let mut rotate: Option<Instant> = None;
@@ -548,6 +547,7 @@ fn serve(mut session: Session<'_>, store: &store::Store, signal: &SignalStore, s
                 rotate = Some(Instant::now() + Duration::from_secs(if first { 60 } else { 20 }));
                 first = false;
             } else if device.pn.is_none() {
+                pace.steady();
                 return Ok(End::Reconnect);
             }
             continue;
@@ -582,21 +582,21 @@ fn serve(mut session: Session<'_>, store: &store::Store, signal: &SignalStore, s
                     rotate = None;
                     references.clear();
                     paired(&mut session, store, device, &node, success)?;
+                    pace.steady();
                 } else if let Some(pong) = stanza::pong(&node) {
                     session.send_node(&pong)?;
                 }
             }
-            "success" => {
+            "success" if pace.entered(Instant::now()) => {
                 if let Some(lid) = node.attrs().optional_jid("lid") {
                     device.lid = Some(lid);
                     save(store, device)?;
                 }
                 session.request("passive", "set", "active")?;
                 session.send_node(&presence::available(&device.push_name))?;
-                if *delay != FIRST_DELAY && device.pn.is_some() {
+                if pace.troubled() && device.pn.is_some() {
                     say(&["STATUS", ""]);
                 }
-                *delay = FIRST_DELAY;
                 if !device.server_has_prekeys {
                     upload = Some(upload_keys(&mut session, signal, device)?);
                 }
@@ -714,7 +714,7 @@ fn run() -> Result<(), Failure> {
     let mut input = idle::Input::default();
     let idle = idle::Idle::new()?;
     let mut versioned = false;
-    let mut delay = FIRST_DELAY;
+    let mut pace = pace::Pace::new();
     loop {
         let signal = SignalStore::for_device(&database, &device);
         let attempt = (|| {
@@ -725,7 +725,7 @@ fn run() -> Result<(), Failure> {
                 versioned = true;
             }
             let session = Session::open(&device, &mut input)?;
-            serve(session, &store, &signal, &mut screen, &mut outbox, &mut device, &mut delay, &mut history, &mut calls, &mut settings, &mut older, &mut numbers)
+            serve(session, &store, &signal, &mut screen, &mut outbox, &mut device, &mut pace, &mut history, &mut calls, &mut settings, &mut older, &mut numbers)
         })();
         outbox.disconnected();
         history.disconnected();
@@ -738,10 +738,11 @@ fn run() -> Result<(), Failure> {
         }
         let output = calls.disconnected();
         ring(None, &mut screen, output)?;
+        let mut wait = None;
         match attempt {
             Ok(End::Reconnect) => {}
             Ok(End::Wait(time, reason)) => {
-                delay = time;
+                wait = Some(time);
                 say(&["STATUS", reason]);
             }
             Ok(End::Unlinked) => {
@@ -763,7 +764,7 @@ fn run() -> Result<(), Failure> {
                 }
             }
         }
-        pause(&mut input, &idle, delay, |line| {
+        pause(&mut input, &idle, pace.left(Instant::now(), wait), |line| {
             match line {
                 Some(line) => match look_up(&signal, &device, &mut screen, &mut calls, &mut numbers, line).or_else(|| call_command(&signal, &device, &screen, &mut calls, line)) {
                     Some(output) => {
@@ -795,7 +796,6 @@ fn run() -> Result<(), Failure> {
             }
             (calls.descriptor().unwrap_or(-1), calls.deadline())
         });
-        delay = (delay * 2).min(LONGEST_DELAY);
     }
 }
 
