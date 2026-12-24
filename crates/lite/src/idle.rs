@@ -12,6 +12,7 @@ struct PollFd {
 }
 
 extern "C" {
+    #[cfg(not(target_arch = "x86_64"))]
     fn madvise(address: *mut c_void, length: usize, advice: i32) -> i32;
     fn poll(fds: *mut PollFd, count: u64, timeout_ms: i32) -> i32;
     fn read(fd: i32, buffer: *mut c_void, length: usize) -> isize;
@@ -45,13 +46,32 @@ impl Idle {
     pub fn wait(&self, fd: i32, timeout_ms: i32) -> Ready {
         let mut fds = [PollFd { fd, events: POLLIN, revents: 0 }, PollFd { fd: 0, events: POLLIN, revents: 0 }];
         if unsafe { poll(fds.as_mut_ptr(), 2, 100) } == 0 {
-            for &(start, end) in self.ranges.iter().filter(|range| range.1 > range.0) {
-                unsafe { madvise(start as *mut c_void, end - start, MADV_DONTNEED) };
-            }
-            unsafe { poll(fds.as_mut_ptr(), 2, timeout_ms) };
+            sleep(&self.ranges, &mut fds, timeout_ms);
         }
         Ready { socket: fds[0].revents != 0, input: fds[1].revents != 0 }
     }
+}
+
+#[cfg(target_arch = "x86_64")]
+#[inline(never)]
+fn sleep(ranges: &[(usize, usize); 4], fds: &mut [PollFd; 2], timeout_ms: i32) {
+    const MADVISE: usize = 28;
+    const POLL: usize = 7;
+    let call = |number: usize, first: usize, second: usize, third: usize| unsafe {
+        std::arch::asm!("syscall", inlateout("rax") number => _, in("rdi") first, in("rsi") second, in("rdx") third, out("rcx") _, out("r11") _, options(nostack));
+    };
+    for &(start, end) in ranges {
+        call(MADVISE, start, end - start, MADV_DONTNEED as usize);
+    }
+    call(POLL, fds.as_mut_ptr() as usize, fds.len(), timeout_ms as usize);
+}
+
+#[cfg(not(target_arch = "x86_64"))]
+fn sleep(ranges: &[(usize, usize); 4], fds: &mut [PollFd; 2], timeout_ms: i32) {
+    for &(start, end) in ranges.iter().filter(|range| range.1 > range.0) {
+        unsafe { madvise(start as *mut c_void, end - start, MADV_DONTNEED) };
+    }
+    unsafe { poll(fds.as_mut_ptr(), 2, timeout_ms) };
 }
 
 pub struct Ready {
