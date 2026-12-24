@@ -5,7 +5,7 @@ use zapzap_qr::Qr;
 use crate::canvas::Canvas;
 use crate::chat::{
     find_from, FORWARD_LIST_H, FORWARD_ROW_H, QUICK_REACTIONS, QUOTE_H, REPLY_BAR_H,
-    bubble_shape, meta_width, sidebar_width, CallKind, CallPhase, CallsItem, ChannelsItem, Chat, ContactsItem, STARRED_ROW_H, Delivery, Focus, StatusItem, Tab, BODY, CALLS_ROW_H, CALLS_VIEW_TOP, CHANNEL_ROW_H, SETTINGS_ENTRIES, SETTINGS_LOGOUT_H, SETTINGS_PHOTO_TOP, SETTINGS_ROWS_TOP, SETTINGS_ROW_H, STATUS_ROW_H, NEW_CHAT_ACTIONS, NEW_CHAT_ROW_H, BUBBLE_PAD_X, BUBBLE_PAD_Y, HEADER_H, INPUT_H, LINE_HEIGHT, LIST_TOP,
+    meta_width, sidebar_width, CallKind, CallPhase, CallsItem, ChannelsItem, Chat, ContactsItem, STARRED_ROW_H, Delivery, Focus, StatusItem, Tab, BODY, CALLS_ROW_H, CALLS_VIEW_TOP, CHANNEL_ROW_H, SETTINGS_ENTRIES, SETTINGS_LOGOUT_H, SETTINGS_PHOTO_TOP, SETTINGS_ROWS_TOP, SETTINGS_ROW_H, STATUS_ROW_H, NEW_CHAT_ACTIONS, NEW_CHAT_ROW_H, BUBBLE_PAD_X, BUBBLE_PAD_Y, HEADER_H, INPUT_H, LINE_HEIGHT, LIST_TOP,
     META, PICKER_CELL, PICKER_COLS, PICKER_PAD, PICKER_ROWS, RAIL_W, ROW_H, TICKS_WIDTH,
 };
 use crate::font::{self, BOLD, MEDIUM};
@@ -1055,8 +1055,7 @@ fn hover_button_center(chat: &Chat, index: usize, window_w: i32) -> Option<(i32,
         if chat.index_of(message) != index {
             return;
         }
-        let quote_width = chat.quote_width_of(message);
-        let shape = bubble_shape(message.text(), message.time(), message.outgoing, message.starred, chat.text_limit(), quote_width, message.block());
+        let shape = chat.shape_of(message);
         let width = shape.width + 2 * BUBBLE_PAD_X;
         let left = if message.outgoing { window_w - BUBBLE_MARGIN - 4 - width } else { side + BUBBLE_MARGIN };
         let cx = if message.outgoing { left - 24 } else { left + width + 24 };
@@ -1166,8 +1165,7 @@ pub fn message_at(chat: &Chat, x: i32, y: i32, window_w: i32) -> Option<usize> {
     let top = HEADER_H - chat.conversation_scroll;
     let mut found = None;
     chat.place(|message, at, _| {
-        let quote_width = chat.quote_width_of(message);
-        let shape = bubble_shape(message.text(), message.time(), message.outgoing, message.starred, chat.text_limit(), quote_width, message.block());
+        let shape = chat.shape_of(message);
         let width = shape.width + 2 * BUBBLE_PAD_X;
         let left = if message.outgoing { window_w - BUBBLE_MARGIN - 4 - width } else { side + BUBBLE_MARGIN };
         let (from, to) = (top + at, top + at + shape.height);
@@ -1214,12 +1212,11 @@ pub fn quote_at(chat: &Chat, x: i32, y: i32, window_w: i32) -> Option<usize> {
     let mut found = None;
     chat.place(|message, at, _| {
         let Some(quoted) = chat.quoted_by(message) else { return };
-        let quote_width = chat.quote_width_of(message);
-        let shape = bubble_shape(message.text(), message.time(), message.outgoing, message.starred, chat.text_limit(), quote_width, message.block());
+        let shape = chat.shape_of(message);
         let width = shape.width + 2 * BUBBLE_PAD_X;
         let left = if message.outgoing { window_w - BUBBLE_MARGIN - 4 - width } else { side + BUBBLE_MARGIN };
         let (bx, by) = (left + 6, top + at + 6);
-        if x >= bx && x < bx + width - 12 && y >= by && y < by + QUOTE_H - 6 {
+        if x >= bx && x < bx + width - 12 && y >= by && y < by + QUOTE_H - 6 + if message.author().is_empty() { 0 } else { crate::chat::AUTHOR_H } {
             found = Some(chat.index_of(quoted));
         }
     });
@@ -1782,8 +1779,7 @@ pub fn in_picker(x: i32, y: i32, window_w: i32, window_h: i32) -> bool {
 }
 
 fn bubble(c: &mut Canvas, x0: i32, y: i32, message: &crate::chat::Message, starts_run: bool, text_limit: i32, chat: &Chat) {
-    let quote_width = chat.quote_width_of(message);
-    let shape = bubble_shape(message.text(), message.time(), message.outgoing, message.starred, text_limit, quote_width, message.block());
+    let shape = chat.shape_of(message);
     // The reactions pill hangs below the bubble, so its rows count too.
     if y >= c.y0 + c.rows || y + shape.height + crate::chat::REACTION_H <= c.y0 {
         return;
@@ -1813,9 +1809,13 @@ fn bubble(c: &mut Canvas, x0: i32, y: i32, message: &crate::chat::Message, start
     }
     let query = chat.find_query();
     let highlight = if chat.is_current_find(message) { FIND_CURRENT } else { FIND_MATCH };
-    let quote_offset = match chat.quoted_by(message) {
+    let author_h = if message.author().is_empty() { 0 } else { crate::chat::AUTHOR_H };
+    if author_h > 0 {
+        fitted(c, x + BUBBLE_PAD_X, y + 18, TINY_MEDIUM, ACCENT, message.author(), width - 2 * BUBBLE_PAD_X);
+    }
+    let quote_offset = author_h + match chat.quoted_by(message) {
         Some(quoted) => {
-            quote_block(c, x + 6, y + 6, width - 12, chat.author_of(quoted), quoted.text(), quoted.outgoing, message.outgoing);
+            quote_block(c, x + 6, y + 6 + author_h, width - 12, chat.author_of(quoted), quoted.text(), quoted.outgoing, message.outgoing);
             QUOTE_H
         }
         None => 0,

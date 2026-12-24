@@ -201,6 +201,16 @@ async fn on_message(shared: Shared, context: MessageContext) {
     let media = media_of(&context.message);
     let Some(text) = context.message.text_content().or_else(|| media.as_ref().map(|media| media.caption.as_str())) else { return };
     let info = &context.info;
+    let who = if info.source.is_group && !info.source.is_from_me {
+        let store = shared.lock().expect("state").history.clone();
+        let saved = match &store {
+            Some(store) => store.contact(&info.source.sender).await.ok().flatten().and_then(|contact| contact.full_name.or(contact.first_name)),
+            None => None,
+        };
+        saved.filter(|name| !name.trim().is_empty()).or_else(|| Some(info.push_name.clone()).filter(|name| !name.trim().is_empty())).unwrap_or_else(|| number_of(&info.source.sender))
+    } else {
+        String::new()
+    };
     let mut state = shared.lock().expect("state");
     // Only the other side's push name names a chat; ours would name it after ourselves.
     let name = if info.source.is_from_me || info.source.is_group { "" } else { info.push_name.as_str() };
@@ -210,6 +220,7 @@ async fn on_message(shared: Shared, context: MessageContext) {
     let time = stamp_at(info.timestamp.timestamp());
     let outgoing = if info.source.is_from_me { "1" } else { "0" };
     say(&["MSG", &chat.to_string(), outgoing, "0", &time, &id, &replied_id(&context.message), text]);
+    say_who(&chat.to_string(), &id, &who);
     if let Some(media) = &media {
         say_media(&chat.to_string(), &id, media);
     }
@@ -237,6 +248,34 @@ struct HistoryMessage {
     reply: String,
     text: String,
     media: Option<Media>,
+    /// Who wrote it, in a group and when it was not us: the account, and the name to show.
+    sender: Option<Jid>,
+    who: String,
+}
+
+/// The name of a group participant known only by their account: the phone number, when it is one.
+fn number_of(jid: &Jid) -> String {
+    if jid.is_pn() {
+        format!("+{}", jid.user)
+    } else {
+        String::new()
+    }
+}
+
+/// Tells the ui who wrote message `id` of a group (`WHO` follows the `MSG`/`PAST` line).
+fn say_who(chat: &str, id: &str, who: &str) {
+    if !who.is_empty() {
+        say(&["WHO", chat, id, who]);
+    }
+}
+
+/// Names the senders of group messages: the saved contact, else the number.
+async fn name_senders(store: &ChatStore, client: Option<&Arc<Client>>, messages: &mut [HistoryMessage]) {
+    for message in messages {
+        if let Some(sender) = &message.sender {
+            message.who = display_name(store, client, sender, None).await;
+        }
+    }
 }
 
 /// Reads a history-sync chunk one conversation at a time (never the whole inflated blob at once, which
@@ -269,12 +308,17 @@ fn recent_from_history(sync: &whatsapp_rust::wacore::types::events::LazyHistoryS
                     reply: replied_id(message),
                     text: message.text_content().or_else(|| media.as_ref().map(|media| media.caption.as_str()))?.to_string(),
                     media,
+                    sender: key.filter(|key| jid.is_group() && !key.from_me.unwrap_or(false)).and_then(|key| key.participant.as_deref()?.parse().ok()),
+                    who: String::new(),
                 })
             })
             .collect();
         messages.sort_by_key(|message| message.at);
         let skip = messages.len().saturating_sub(MESSAGES_PER_CHAT);
         messages.drain(..skip);
+        for message in &mut messages {
+            message.who = message.sender.as_ref().map(number_of).unwrap_or_default();
+        }
         kept.push(Recent { timestamp, jid, name: conversation.name.clone().unwrap_or_default(), unread: conversation.unread_count.unwrap_or(0), messages });
         kept.sort_by_key(|recent| std::cmp::Reverse(recent.timestamp));
         kept.truncate(MAX_CHATS);
@@ -298,10 +342,11 @@ fn show_history(state: &mut State, recents: Vec<Recent>, own: Option<Jid>) {
         let last = recent.messages.last().map_or(recent.timestamp, |message| message.at);
         say(&["CHAT", &chat, &recent.unread.min(255).to_string(), &clock_at(last as i64), &shown, ""]);
         for message in &recent.messages {
-            // Who wrote a history message is not known here beyond "me or the chat": enough to quote it.
-            let sender = if message.from_me { own.clone().unwrap_or_else(|| recent.jid.clone()) } else { recent.jid.clone() };
+            // Outside groups the sender is us or the chat itself.
+            let sender = if message.from_me { own.clone().unwrap_or_else(|| recent.jid.clone()) } else { message.sender.clone().unwrap_or_else(|| recent.jid.clone()) };
             state.remember(&recent.jid, &message.id, &sender, message.from_me, &message.text);
             say(&["MSG", &chat, if message.from_me { "1" } else { "0" }, "0", &stamp_at(message.at as i64), &message.id, &message.reply, &message.text]);
+            say_who(&chat, &message.id, &message.who);
             if let Some(media) = &message.media {
                 say_media(&chat, &message.id, media);
             }
@@ -344,6 +389,8 @@ fn history_message(message: whatsapp_rust_chat_store::StoredMessage) -> Option<H
         reply: message.message.as_deref().map(replied_id).unwrap_or_default(),
         text,
         media,
+        sender: (message.chat_jid.is_group() && !message.from_me).then_some(message.sender_jid),
+        who: String::new(),
     })
 }
 
@@ -399,10 +446,12 @@ async fn send_older(shared: &Shared, client: &Arc<Client>, chat: usize, id: &str
     let own = client.pn();
     for stored in page {
         let from_me = stored.from_me;
-        let sender = if from_me { own.clone().unwrap_or_else(|| jid.clone()) } else { jid.clone() };
-        let Some(message) = history_message(stored) else { continue };
+        let Some(mut message) = history_message(stored) else { continue };
+        name_senders(&store, Some(client), std::slice::from_mut(&mut message)).await;
+        let sender = if from_me { own.clone().unwrap_or_else(|| jid.clone()) } else { message.sender.clone().unwrap_or_else(|| jid.clone()) };
         shared.lock().expect("state").remember(&jid, &message.id, &sender, from_me, &message.text);
         say(&["PAST", &number, if from_me { "1" } else { "0" }, "0", &stamp_at(message.at as i64), &message.id, &message.reply, &message.text]);
+        say_who(&number, &message.id, &message.who);
         if let Some(media) = &message.media {
             say_media(&number, &message.id, media);
         }
@@ -445,7 +494,8 @@ async fn stored_history(store: &ChatStore, client: Option<&Arc<Client>>) -> Vec<
         }
         let mut stored = store.messages(&entry.jid, None, MESSAGES_PER_CHAT as i64).await.unwrap_or_default();
         stored.reverse();
-        let messages = stored.into_iter().filter_map(history_message).collect();
+        let mut messages: Vec<HistoryMessage> = stored.into_iter().filter_map(history_message).collect();
+        name_senders(store, client, &mut messages).await;
         let name = display_name(store, client, &entry.jid, entry.name.clone()).await;
         recents.push(Recent {
             timestamp: entry.last_message_at.map_or(0, |at| at.timestamp().max(0) as u64),
@@ -1179,7 +1229,7 @@ mod tests {
     fn the_ui_learns_each_conversation_once() {
         let mut state = State { calls: Calls::new(), ringing: None, chats: Vec::new(), recent: Vec::new(), book: ContactBook::new(), reactions: Reactions::default(), removed: Vec::new(), history: None, asked_phone: Vec::new(), active: Vec::new(), viewing: None };
         let jid: Jid = "5511000000001@s.whatsapp.net".parse().unwrap();
-        let recent = || Recent { timestamp: 1, jid: jid.clone(), name: "Ana".into(), unread: 1, messages: vec![HistoryMessage { from_me: false, at: 1, id: "A1".into(), reply: String::new(), text: "oi".into(), media: None }] };
+        let recent = || Recent { timestamp: 1, jid: jid.clone(), name: "Ana".into(), unread: 1, messages: vec![HistoryMessage { from_me: false, at: 1, id: "A1".into(), reply: String::new(), text: "oi".into(), media: None, sender: None, who: String::new() }] };
         show_history(&mut state, vec![recent()], None);
         show_history(&mut state, vec![recent()], None);
         assert_eq!(state.chats.len(), 1);

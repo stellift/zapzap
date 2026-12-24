@@ -166,6 +166,7 @@ fn text(bytes: &[u8]) -> Option<&str> {
 ///   `DELIVERED` chat                  the other side's phone got what we sent
 ///   `READ` chat                       the other side read what we sent
 ///   `OPEN`                            show the chat screen
+///   `WHO` chat id name                who wrote that message of a group
 ///   `FORGET` chat                     drop that conversation: its number is about to name another
 ///   `SENDFAIL` chat                   what we sent last in the chat did not go out
 ///   `STATUS` text                     a line of bad news, shown until the next key or click
@@ -196,6 +197,12 @@ fn handle_line(line: &[u8], screen: &mut Screen, notice: &mut Notice, chat: &mut
         b"READ" => {
             if let Some(id) = number(rest) {
                 chat.mark_read(id);
+            }
+        }
+        b"WHO" => {
+            let mut parts = rest.splitn(3, |&b| b == b'\t');
+            if let (Some(chat_id), Some(id), Some(name)) = (parts.next().and_then(number), parts.next().and_then(text), parts.next().and_then(text)) {
+                chat.set_author(chat_id, id, name);
             }
         }
         b"FORGET" => {

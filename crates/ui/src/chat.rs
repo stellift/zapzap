@@ -45,6 +45,8 @@ pub const STARRED_ROW_H: i32 = 76;
 pub const ID_CAPACITY: usize = 64;
 /// Height a quoted message adds to a bubble.
 pub const QUOTE_H: i32 = 44;
+/// The row a group message has for the name of who wrote it.
+pub const AUTHOR_H: i32 = 18;
 /// Height of the bar over the footer while a reply is being written.
 pub const REPLY_BAR_H: i32 = 60;
 /// Room a bubble needs under it for its reactions pill.
@@ -674,16 +676,23 @@ pub struct Message {
     media_h: u16,
     label: [u8; LABEL_CAPACITY],
     label_len: u8,
+    /// Who wrote it, in a group.
+    author: [u8; NAME_CAPACITY],
+    author_len: u8,
     /// The preview picture: 0 not asked for, 1 asked, 2 in `slot` of the pool, 3 there is none.
     pub thumb: u8,
     slot: u8,
 }
 
 impl Message {
-    pub const EMPTY: Message = Message { chat: 0, outgoing: false, delivery: Delivery::Sent, time: [0; 5], len: 0, height: 0, text: [0; MESSAGE_CAPACITY], id: [0; ID_CAPACITY], id_len: 0, reply: [0; ID_CAPACITY], reply_len: 0, tally: [0; TALLY], counts: [0; TALLY], mine: 0, deleted: false, starred: false, day: 0, kind: 0, media_w: 0, media_h: 0, label: [0; LABEL_CAPACITY], label_len: 0, thumb: 0, slot: 0 };
+    pub const EMPTY: Message = Message { chat: 0, outgoing: false, delivery: Delivery::Sent, time: [0; 5], len: 0, height: 0, text: [0; MESSAGE_CAPACITY], id: [0; ID_CAPACITY], id_len: 0, reply: [0; ID_CAPACITY], reply_len: 0, tally: [0; TALLY], counts: [0; TALLY], mine: 0, deleted: false, starred: false, day: 0, kind: 0, media_w: 0, media_h: 0, label: [0; LABEL_CAPACITY], label_len: 0, author: [0; NAME_CAPACITY], author_len: 0, thumb: 0, slot: 0 };
 
     pub fn text(&self) -> &str {
         core::str::from_utf8(&self.text[..self.len as usize]).unwrap_or("")
+    }
+
+    pub fn author(&self) -> &str {
+        core::str::from_utf8(&self.author[..self.author_len as usize]).unwrap_or("")
     }
 
     pub fn label(&self) -> &str {
@@ -2096,18 +2105,39 @@ impl Chat {
         message.day = if day == 0 { today() } else { day };
         message.kind = 0;
         message.label_len = 0;
+        message.author_len = 0;
         message.thumb = 0;
         let index = self.message_count;
         self.message_count += 1;
         self.recompute_height(index);
     }
 
+    /// Message `id` of the group `chat` was written by `name` (`WHO`).
+    pub fn set_author(&mut self, chat: usize, id: &str, name: &str) {
+        let Some(index) = self.message_with_id(chat as u8, id) else { return };
+        let at_bottom = chat == self.selected && self.at_bottom();
+        let message = &mut self.messages[index];
+        store(&mut message.author, &mut message.author_len, name);
+        self.recompute_height(index);
+        if at_bottom {
+            self.conversation_scroll = self.max_conversation_scroll();
+        }
+    }
+
+    /// The bubble of `message`: its text and what goes with it, with a row on top for a group's author.
+    pub fn shape_of(&self, message: &Message) -> BubbleShape {
+        let mut shape = bubble_shape(message.text(), message.time(), message.outgoing, message.starred, self.text_limit, self.quote_width_of(message), message.block());
+        if message.author_len > 0 {
+            shape.height += AUTHOR_H;
+            shape.width = shape.width.max(font::measure(message.author(), META).min(self.text_limit));
+        }
+        shape
+    }
+
     /// The height message `index` takes: its bubble, the quote it holds and the reactions under it.
     fn recompute_height(&mut self, index: usize) {
-        let quote_width = self.quote_width(index);
-        let message = &self.messages[index];
-        let shape = bubble_shape(message.text(), message.time(), message.outgoing, message.starred, self.text_limit, quote_width, message.block());
-        let reactions = if message.tally[0] != 0 { REACTION_H } else { 0 };
+        let shape = self.shape_of(&self.messages[index]);
+        let reactions = if self.messages[index].tally[0] != 0 { REACTION_H } else { 0 };
         self.messages[index].height = (shape.height + reactions) as u16;
     }
 
@@ -2130,10 +2160,6 @@ impl Chat {
         (font::measure(quoted.text(), BODY).max(font::measure(self.author_of(quoted), META)) + 28).min(self.text_limit)
     }
 
-    fn quote_width(&self, index: usize) -> i32 {
-        self.quote_width_of(&self.messages[index])
-    }
-
     /// Message number `index` among all the messages.
     pub fn index_message(&self, index: usize) -> &Message {
         &self.messages[index]
@@ -2149,9 +2175,11 @@ impl Chat {
     }
 
     /// Who a message is from, as its quote shows: "Você", or the conversation's name.
-    pub fn author_of(&self, message: &Message) -> &str {
+    pub fn author_of<'a>(&'a self, message: &'a Message) -> &'a str {
         if message.outgoing {
             "Você"
+        } else if message.author_len > 0 {
+            message.author()
         } else {
             self.conversations[message.chat as usize].name()
         }
