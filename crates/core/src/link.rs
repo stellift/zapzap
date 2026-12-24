@@ -28,6 +28,8 @@ pub enum Command {
     Dial { name: String },
     Answer,
     Hangup,
+    /// The ui opened this conversation: its number must not be given to another one.
+    View { chat: usize },
     /// The ui shows the new-conversation panel and wants the contacts that match `query`.
     Contacts { query: String },
     /// The ui picked a contact that has no conversation yet.
@@ -36,10 +38,32 @@ pub enum Command {
 
 /// One line for the ui. When the ui has closed the pipe there is nobody to serve: exit.
 pub fn say(fields: &[&str]) {
+    let fields: Vec<_> = fields.iter().map(|field| clean(field)).collect();
     let mut out = std::io::stdout().lock();
     if writeln!(out, "{}", fields.join("\t")).and_then(|()| out.flush()).is_err() {
         std::process::exit(0);
     }
+}
+
+/// Longest field, in bytes. The ui holds this much of a message and drops what does not fit its line.
+pub const FIELD_CAPACITY: usize = 2048;
+
+/// A field as it may go on a line. Most of them carry text written by other people: a line break or a tab
+/// in it would be read by the ui as another command or another field.
+fn clean(field: &str) -> String {
+    const MORE: char = '…';
+    let mut end = field.len().min(FIELD_CAPACITY);
+    if field.len() > FIELD_CAPACITY {
+        end -= MORE.len_utf8();
+    }
+    while !field.is_char_boundary(end) {
+        end -= 1;
+    }
+    let mut cleaned: String = field[..end].chars().map(|c| if c.is_control() { ' ' } else { c }).collect();
+    if end < field.len() {
+        cleaned.push(MORE);
+    }
+    cleaned
 }
 
 /// Commands typed in the ui, read on a thread of their own so the connection never waits for them.
@@ -99,6 +123,9 @@ fn parse_command(line: &str) -> Option<Command> {
         let mut fields = rest.splitn(3, '\t');
         return Some(Command::Reply { chat: fields.next()?.parse().ok()?, id: fields.next()?.to_string(), text: fields.next()?.to_string() });
     }
+    if let Some(rest) = line.strip_prefix("VIEW\t") {
+        return Some(Command::View { chat: rest.parse().ok()? });
+    }
     let mut fields = line.splitn(3, '\t');
     match (fields.next()?, fields.next(), fields.next()) {
         ("SEND", Some(chat), Some(text)) => Some(Command::Send { chat: chat.parse().ok()?, text: text.to_string() }),
@@ -143,6 +170,18 @@ mod tests {
         assert!(parse_command("HELLO\t1\toi").is_none());
         assert!(parse_command("DIAL").is_none());
         assert!(parse_command("").is_none());
+    }
+
+    #[test]
+    fn text_from_others_cannot_start_a_line_or_a_field() {
+        assert_eq!(clean("oi\nNOTICE\tx\r"), "oi NOTICE x ");
+    }
+
+    #[test]
+    fn a_field_too_long_is_cut_between_characters() {
+        let cut = clean(&"é".repeat(FIELD_CAPACITY));
+        assert!(cut.len() <= FIELD_CAPACITY && cut.ends_with('…'));
+        assert_eq!(clean(&"a".repeat(FIELD_CAPACITY)).len(), FIELD_CAPACITY);
     }
 
     #[test]

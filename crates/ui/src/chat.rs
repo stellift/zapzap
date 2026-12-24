@@ -5,7 +5,7 @@ use crate::font;
 use crate::platform::{sys, EditKey, Key};
 
 pub const MAX_CHATS: usize = 48;
-const MAX_MESSAGES: usize = 384;
+pub const MAX_MESSAGES: usize = 512;
 const FIND_CAPACITY: usize = 48;
 /// WhatsApp's message ids are shorter than this; a longer one is cut.
 /// Sends `head`, the two-digit number of `chat` and `tail` to the core.
@@ -42,7 +42,7 @@ pub const THUMB_SIDE: usize = 48;
 
 /// Height of a row of the favourite messages panel.
 pub const STARRED_ROW_H: i32 = 76;
-pub const ID_CAPACITY: usize = 24;
+pub const ID_CAPACITY: usize = 64;
 /// Height a quoted message adds to a bubble.
 pub const QUOTE_H: i32 = 44;
 /// Height of the bar over the footer while a reply is being written.
@@ -56,7 +56,8 @@ pub const FORWARD_LIST_H: i32 = 336;
 pub const QUICK_REACTIONS: [char; 6] = ['👍', '❤', '😂', '😮', '😢', '🙏'];
 const HISTORY_RANK: u32 = 1_000_000;
 const LIVE_RANK: u32 = 2_000_000;
-const MESSAGE_CAPACITY: usize = 240;
+/// The same as the core's `FIELD_CAPACITY`.
+const MESSAGE_CAPACITY: usize = 2048;
 const SEARCH_CAPACITY: usize = 48;
 const NAME_CAPACITY: usize = 40;
 const STATUS_CAPACITY: usize = 48;
@@ -315,7 +316,7 @@ pub struct Conversation {
     time_len: u8,
     /// What was being typed when the user left this conversation; the open one keeps it in `Chat::draft`.
     draft: [u8; MESSAGE_CAPACITY],
-    draft_len: u8,
+    draft_len: u16,
     /// Notifications are off for it.
     pub silenced: bool,
 }
@@ -638,6 +639,8 @@ pub enum Delivery {
     Sent,
     Delivered,
     Read,
+    /// It did not go out: no tick.
+    Failed,
 }
 
 pub struct Message {
@@ -677,7 +680,7 @@ pub struct Message {
 }
 
 impl Message {
-    const EMPTY: Message = Message { chat: 0, outgoing: false, delivery: Delivery::Delivered, time: [b'0'; 5], len: 0, height: 0, text: [0; MESSAGE_CAPACITY], id: [0; ID_CAPACITY], id_len: 0, reply: [0; ID_CAPACITY], reply_len: 0, tally: [0; TALLY], counts: [0; TALLY], mine: 0, deleted: false, starred: false, day: 0, kind: 0, media_w: 0, media_h: 0, label: [0; LABEL_CAPACITY], label_len: 0, thumb: 0, slot: 0 };
+    pub const EMPTY: Message = Message { chat: 0, outgoing: false, delivery: Delivery::Sent, time: [0; 5], len: 0, height: 0, text: [0; MESSAGE_CAPACITY], id: [0; ID_CAPACITY], id_len: 0, reply: [0; ID_CAPACITY], reply_len: 0, tally: [0; TALLY], counts: [0; TALLY], mine: 0, deleted: false, starred: false, day: 0, kind: 0, media_w: 0, media_h: 0, label: [0; LABEL_CAPACITY], label_len: 0, thumb: 0, slot: 0 };
 
     pub fn text(&self) -> &str {
         core::str::from_utf8(&self.text[..self.len as usize]).unwrap_or("")
@@ -888,7 +891,8 @@ pub struct Chat {
     pending_accent: Option<char>,
     /// False while the core is still loading history: those messages are not news.
     live: bool,
-    messages: [Message; MAX_MESSAGES],
+    /// Kept apart from `Chat` (see `messages_buffer`).
+    messages: &'static mut [Message; MAX_MESSAGES],
     message_count: usize,
     text_limit: i32,
     window_height: i32,
@@ -1081,7 +1085,7 @@ fn clock(unix_seconds: i64) -> [u8; 5] {
 }
 
 impl Chat {
-    pub const fn new() -> Self {
+    pub const fn new(messages: &'static mut [Message; MAX_MESSAGES]) -> Self {
         Self {
             tab: Tab::Chats,
             panel_scroll: 0,
@@ -1168,7 +1172,7 @@ impl Chat {
             visible_len: 0,
             pending_accent: None,
             live: false,
-            messages: [Message::EMPTY; MAX_MESSAGES],
+            messages,
             message_count: 0,
             text_limit: 0,
             window_height: 0,
@@ -1955,7 +1959,7 @@ impl Chat {
 
     /// The other side read everything we sent in `chat`.
     pub fn mark_read(&mut self, chat: usize) {
-        for message in self.messages[..self.message_count].iter_mut().filter(|m| m.chat as usize == chat && m.outgoing) {
+        for message in self.messages[..self.message_count].iter_mut().filter(|m| m.chat as usize == chat && m.outgoing && m.delivery != Delivery::Failed) {
             message.delivery = Delivery::Read;
         }
     }
@@ -2351,7 +2355,7 @@ impl Chat {
             return;
         }
         let (chat, id_len) = (message.chat as usize, message.id_len as usize);
-        let mut line = [0u8; 64];
+        let mut line = [0u8; ID_CAPACITY + 48];
         let mut at = 0;
         for part in [b"DELETE\t".as_slice(), &[b'0' + (chat / 10) as u8, b'0' + (chat % 10) as u8], b"\t", &message.id[..id_len], b"\n"] {
             line[at..at + part.len()].copy_from_slice(part);
@@ -2391,7 +2395,7 @@ impl Chat {
         let id = core::str::from_utf8(&id[..message.id_len as usize]).unwrap_or("");
         let mut utf8 = [0u8; 4];
         let shown = if code == 0 { "" } else { emoji.encode_utf8(&mut utf8) };
-        let mut line = [0u8; 64];
+        let mut line = [0u8; ID_CAPACITY + 48];
         let mut at = 0;
         for part in [b"REACT\t".as_slice(), &[b'0' + (chat / 10) as u8, b'0' + (chat % 10) as u8], b"\t", id.as_bytes(), b"\t", shown.as_bytes(), b"\n"] {
             line[at..at + part.len()].copy_from_slice(part);
@@ -2420,6 +2424,49 @@ impl Chat {
         }
     }
 
+    /// The core is giving number `chat` to another conversation (`FORGET chat`): drop what the old one had.
+    pub fn forget(&mut self, chat: usize) {
+        if chat >= MAX_CHATS || !self.conversations[chat].used {
+            return;
+        }
+        let mut kept = 0;
+        for index in 0..self.message_count {
+            if self.messages[index].chat as usize != chat {
+                self.messages.swap(kept, index);
+                kept += 1;
+            }
+        }
+        self.message_count = kept;
+        self.conversations[chat] = Conversation::EMPTY;
+        if chat < 64 {
+            self.exhausted &= !(1 << chat);
+        }
+        self.flash = None;
+        self.message_menu = None;
+        self.hover = None;
+        self.forward_open = false;
+        self.update_visible();
+    }
+
+    /// The core could not send what we sent in `chat` (`SENDFAIL chat`): the oldest message still waiting
+    /// for its id says so, and takes a stand-in id so the next `SENT` does not land on it.
+    pub fn send_failed(&mut self, chat: usize) {
+        const PREFIX: &[u8] = "Não enviada: ".as_bytes();
+        let Some(index) = self.messages[..self.message_count].iter().position(|m| m.chat as usize == chat && m.outgoing && m.id_len == 0) else { return };
+        let message = &mut self.messages[index];
+        let mut end = (message.len as usize).min(MESSAGE_CAPACITY - PREFIX.len());
+        while !message.text().is_char_boundary(end) {
+            end -= 1;
+        }
+        message.text.copy_within(..end, PREFIX.len());
+        message.text[..PREFIX.len()].copy_from_slice(PREFIX);
+        message.len = (PREFIX.len() + end) as u16;
+        store_id(&mut message.id, &mut message.id_len, "!");
+        message.deleted = true;
+        message.delivery = Delivery::Failed;
+        self.recompute_height(index);
+    }
+
     /// The core gave the connection id to what we sent last in `chat` (oldest message still without one).
     pub fn set_sent_id(&mut self, chat: usize, id: &str) {
         if let Some(message) = self.messages[..self.message_count].iter_mut().find(|m| m.chat as usize == chat && m.outgoing && m.id_len == 0) {
@@ -2444,7 +2491,7 @@ impl Chat {
         }
         let (chat, id, starred) = (message.chat as usize, message.id, !message.starred);
         let id = core::str::from_utf8(&id[..message.id_len as usize]).unwrap_or("");
-        let mut line = [0u8; 64];
+        let mut line = [0u8; ID_CAPACITY + 48];
         let mut at = 0;
         for part in [b"STAR\t".as_slice(), &[b'0' + (chat / 10) as u8, b'0' + (chat % 10) as u8], b"\t", id.as_bytes(), b"\t", if starred { b"1" } else { b"0" }, b"\n"] {
             line[at..at + part.len()].copy_from_slice(part);
@@ -2708,7 +2755,7 @@ impl Chat {
         if self.open {
             let (len, previous) = (self.draft.len.min(MESSAGE_CAPACITY - 1), self.selected);
             self.conversations[previous].draft[..len].copy_from_slice(&self.draft.bytes[..len]);
-            self.conversations[previous].draft_len = len as u8;
+            self.conversations[previous].draft_len = len as u16;
         }
     }
 
@@ -2744,6 +2791,7 @@ impl Chat {
     }
 
     pub fn select(&mut self, chat: usize) {
+        write_command(b"VIEW\t", chat, b"\n");
         self.cancel_reply();
         self.message_menu = None;
         self.below_count = 0;

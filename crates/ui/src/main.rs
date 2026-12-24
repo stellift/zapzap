@@ -11,7 +11,7 @@ mod platform;
 mod view;
 
 use canvas::Canvas;
-use chat::{sidebar_width, CallKind, Chat, Focus, Tab};
+use chat::{sidebar_width, CallKind, Chat, Focus, Message, Tab, MAX_MESSAGES};
 use platform::{sys, Cursor, Event, Window};
 use view::{FindHit, Hit};
 use zapzap_qr::Qr;
@@ -20,14 +20,17 @@ const BAND_ROWS: usize = 4;
 const MAX_WIDTH: usize = 3840;
 static mut BAND: [u32; MAX_WIDTH * BAND_ROWS] = [0; MAX_WIDTH * BAND_ROWS];
 /// Kept out of the stack: it is zero-initialised, so its pages cost nothing until they are used.
-static mut CHAT: Chat = Chat::new();
+/// On its own, and all zeros, so it takes no room in the binary and only the pages in use take memory.
+static mut MESSAGES: [Message; MAX_MESSAGES] = [Message::EMPTY; MAX_MESSAGES];
+static mut CHAT: Chat = Chat::new(unsafe { &mut *core::ptr::addr_of_mut!(MESSAGES) });
 
 const STDIN: i32 = 0;
 /// Half a blink of the caret.
 const CARET_BLINK_MS: i32 = 530;
 /// Longest gap between clicks that still count as a double click.
 const MULTI_CLICK_MS: i64 = 450;
-const LINE_CAPACITY: usize = 320;
+/// Room for the longest text field (2048 bytes) and the fields before it.
+const LINE_CAPACITY: usize = 2560;
 const NOTICE_CAPACITY: usize = 128;
 
 /// The text box a drag that started in it is selecting in.
@@ -124,6 +127,8 @@ fn text(bytes: &[u8]) -> Option<&str> {
 ///   `DELIVERED` chat                  the other side's phone got what we sent
 ///   `READ` chat                       the other side read what we sent
 ///   `OPEN`                            show the chat screen
+///   `FORGET` chat                     drop that conversation: its number is about to name another
+///   `SENDFAIL` chat                   what we sent last in the chat did not go out
 ///   `STATUS` text                     a line of bad news, shown until the next key or click
 fn handle_line(line: &[u8], screen: &mut Screen, notice: &mut Notice, chat: &mut Chat) {
     let mut fields = line.splitn(2, |&b| b == b'\t');
@@ -152,6 +157,16 @@ fn handle_line(line: &[u8], screen: &mut Screen, notice: &mut Notice, chat: &mut
         b"READ" => {
             if let Some(id) = number(rest) {
                 chat.mark_read(id);
+            }
+        }
+        b"FORGET" => {
+            if let Some(id) = number(rest) {
+                chat.forget(id);
+            }
+        }
+        b"SENDFAIL" => {
+            if let Some(id) = number(rest) {
+                chat.send_failed(id);
             }
         }
         b"STATUS" => chat.set_banner(text(rest).unwrap_or("")),
@@ -377,6 +392,13 @@ unsafe fn run(envp: *const *const u8) -> ! {
             let mut chunk = [0u8; 256];
             let count = sys::read_some(STDIN, &mut chunk);
             stdin_open = count > 0;
+            // The core is gone: say so instead of letting messages be typed into nothing. A screen that
+            // already explains why stays.
+            if !stdin_open && !matches!(screen, Screen::Notice) {
+                notice.set("O ZapZap perdeu o motor. Feche a janela e abra de novo.".as_bytes());
+                screen = Screen::Notice;
+                dirty = true;
+            }
             for &byte in &chunk[..count] {
                 if byte != b'\n' {
                     if line_len < LINE_CAPACITY {

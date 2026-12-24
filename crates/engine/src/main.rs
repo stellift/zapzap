@@ -65,6 +65,10 @@ struct State {
     history: Option<Arc<ChatStore>>,
     /// Conversations for which the phone was already asked for older messages (once each per run).
     asked_phone: Vec<usize>,
+    /// When each conversation of `chats` last had activity (Unix seconds).
+    active: Vec<i64>,
+    /// The conversation the ui has open.
+    viewing: Option<usize>,
 }
 
 /// A message kept so that an answer to it can quote it.
@@ -126,22 +130,35 @@ fn data_directory() -> Option<PathBuf> {
     Some(base.join("zapzap"))
 }
 
-/// The number the ui knows the chat by, adding it (and telling the ui) the first time it is seen.
-fn chat_number(state: &mut State, jid: &Jid, name: &str) -> Option<usize> {
+/// The number the ui knows the chat by, adding it (and telling the ui) the first time it is seen. When all
+/// the numbers are taken, the conversation quiet for longest gives up its own, never the one that is open.
+fn chat_number(state: &mut State, jid: &Jid, name: &str, at: i64) -> Option<usize> {
     if let Some(index) = state.chats.iter().position(|(known, _)| known == jid) {
-        if let Some(at) = state.removed.iter().position(|&gone| gone == index) {
-            state.removed.remove(at);
+        state.active[index] = state.active[index].max(at);
+        if let Some(gone) = state.removed.iter().position(|&gone| gone == index) {
+            state.removed.remove(gone);
             let shown = state.chats[index].1.clone();
             say(&["CHAT", &index.to_string(), "0", "", &shown, ""]);
         }
         return Some(index);
     }
-    if state.chats.len() >= MAX_CHATS {
-        return None;
-    }
     let shown = if name.is_empty() { jid.user.to_string() } else { name.to_string() };
-    state.chats.push((jid.clone(), shown.clone()));
-    let index = state.chats.len() - 1;
+    let index = if state.chats.len() < MAX_CHATS {
+        state.chats.push((jid.clone(), shown.clone()));
+        state.active.push(at);
+        state.chats.len() - 1
+    } else {
+        let index = (0..state.chats.len())
+            .filter(|&index| state.viewing != Some(index))
+            .min_by_key(|&index| (!state.removed.contains(&index), state.active[index]))?;
+        state.chats[index] = (jid.clone(), shown.clone());
+        state.active[index] = at;
+        state.removed.retain(|&gone| gone != index);
+        state.asked_phone.retain(|&asked| asked != index);
+        state.reactions = Reactions::default();
+        say(&["FORGET", &index.to_string()]);
+        index
+    };
     say(&["CHAT", &index.to_string(), "0", "", &shown, ""]);
     Some(index)
 }
@@ -187,7 +204,7 @@ async fn on_message(shared: Shared, context: MessageContext) {
     let mut state = shared.lock().expect("state");
     // Only the other side's push name names a chat; ours would name it after ourselves.
     let name = if info.source.is_from_me || info.source.is_group { "" } else { info.push_name.as_str() };
-    let Some(chat) = chat_number(&mut state, &info.source.chat, name) else { return };
+    let Some(chat) = chat_number(&mut state, &info.source.chat, name, info.timestamp.timestamp()) else { return };
     let id = info.id.to_string();
     state.remember(&info.source.chat, &id, &info.source.sender, info.source.is_from_me, text);
     let time = stamp_at(info.timestamp.timestamp());
@@ -276,6 +293,7 @@ fn show_history(state: &mut State, recents: Vec<Recent>, own: Option<Jid>) {
             state.book.insert(&recent.name);
         }
         state.chats.push((recent.jid.clone(), shown.clone()));
+        state.active.push(recent.timestamp as i64);
         let chat = (state.chats.len() - 1).to_string();
         let last = recent.messages.last().map_or(recent.timestamp, |message| message.at);
         say(&["CHAT", &chat, &recent.unread.min(255).to_string(), &clock_at(last as i64), &shown, ""]);
@@ -288,6 +306,8 @@ fn show_history(state: &mut State, recents: Vec<Recent>, own: Option<Jid>) {
                 say_media(&chat, &message.id, media);
             }
         }
+        // Once the ui is live each incoming message counts as unread; these are old, so say the count again.
+        say(&["CHAT", &chat, &recent.unread.min(255).to_string(), &clock_at(last as i64), &shown, ""]);
     }
 }
 
@@ -472,15 +492,24 @@ async fn display_name(store: &ChatStore, client: Option<&Arc<Client>>, jid: &Jid
     }
 }
 
-/// Shows what is on disk when the connection comes up (the ui was just reset, so the numbers start over).
+/// Shows what is on disk when the connection comes up: the ui starts over, so the numbers do too. The reset
+/// happens under the same lock as the reload, so no message can take a number in between.
 async fn load_history(shared: &Shared, client: &Arc<Client>) {
-    let Some(store) = shared.lock().expect("state").history.clone() else { return };
-    let recents = stored_history(&store, Some(client)).await;
+    let store = shared.lock().expect("state").history.clone();
+    let recents = match store {
+        Some(store) => stored_history(&store, Some(client)).await,
+        None => Vec::new(),
+    };
     let mut state = shared.lock().expect("state");
+    say(&["RESET"]);
     state.chats.clear();
+    state.active.clear();
+    state.viewing = None;
     state.recent.clear();
     state.removed.clear();
+    state.asked_phone.clear();
     show_history(&mut state, recents, client.pn());
+    say(&["OPEN"]);
 }
 
 /// "visto por último hoje às 09:48", from Brasilia calendar days.
@@ -584,7 +613,10 @@ async fn on_event(shared: Shared, event: Arc<whatsapp_rust::wacore::types::event
 async fn send_text(shared: &Shared, client: &Arc<Client>, chat: usize, text: String, quoted: Option<String>) {
     let (jid, context) = {
         let state = shared.lock().expect("state");
-        let Some((jid, _)) = state.chats.get(chat) else { return };
+        let Some((jid, _)) = state.chats.get(chat) else {
+            say(&["SENDFAIL", &chat.to_string()]);
+            return;
+        };
         let context = quoted.and_then(|id| {
             let found = state.recent.iter().find(|known| known.chat == *jid && known.id == id)?;
             Some(build_quote_context_with_info(found.id.clone(), &found.sender, jid, jid, &wa::Message::text(found.text.clone())))
@@ -609,6 +641,7 @@ async fn send_text(shared: &Shared, client: &Arc<Client>, chat: usize, text: Str
         }
         Err(error) => {
             eprintln!("send failed: {error}");
+            say(&["SENDFAIL", &chat.to_string()]);
             say(&["STATUS", "Não foi possível enviar a mensagem."]);
         }
     }
@@ -650,6 +683,7 @@ async fn send_reaction(shared: &Shared, client: &Arc<Client>, chat: usize, id: &
 async fn serve_commands(shared: Shared, client: Arc<Client>, mut commands: mpsc::UnboundedReceiver<Command>) {
     while let Some(command) = commands.recv().await {
         match command {
+            Command::View { chat } => shared.lock().expect("state").viewing = Some(chat),
             Command::Send { chat, text } => send_text(&shared, &client, chat, text, None).await,
             Command::Reply { chat, id, text } => send_text(&shared, &client, chat, text, Some(id)).await,
             Command::React { chat, id, emoji } => send_reaction(&shared, &client, chat, &id, emoji).await,
@@ -781,7 +815,7 @@ async fn serve_commands(shared: Shared, client: Arc<Client>, mut commands: mpsc:
                     (state.book.id_of(&name).and_then(|id| id.parse::<Jid>().ok()), name)
                 };
                 let mut state = shared.lock().expect("state");
-                if let Some(chat) = jid.and_then(|jid| chat_number(&mut state, &jid, &shown)) {
+                if let Some(chat) = jid.and_then(|jid| chat_number(&mut state, &jid, &shown, whatsapp_rust::wacore::time::now_utc().timestamp())) {
                     say(&["SHOWCHAT", &chat.to_string()]);
                 }
             }
@@ -809,6 +843,45 @@ async fn serve_commands(shared: Shared, client: Arc<Client>, mut commands: mpsc:
     }
 }
 
+/// Left in the data folder when the phone unlinks this device: the next start pairs from scratch.
+const UNLINKED: &str = "unlinked";
+
+/// The folder holds the account's keys and messages: only its owner gets in.
+fn make_private(directory: &std::path::Path) -> std::io::Result<()> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(directory, std::fs::Permissions::from_mode(0o700))?;
+    }
+    #[cfg(not(unix))]
+    let _ = directory;
+    Ok(())
+}
+
+fn lock_instance(directory: &std::path::Path) -> Option<std::fs::File> {
+    let file = std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(directory.join("lock")).ok()?;
+    file.try_lock().ok()?;
+    Some(file)
+}
+
+/// Renames the database of an unlinked session to `*.old` (replacing the previous one) rather than deleting it.
+fn set_aside_unlinked(directory: &std::path::Path) -> std::io::Result<()> {
+    let marker = directory.join(UNLINKED);
+    if !marker.exists() {
+        return Ok(());
+    }
+    for name in ["whatsapp.db", "whatsapp.db-wal", "whatsapp.db-shm"] {
+        let from = directory.join(name);
+        let to = directory.join(format!("{name}.old"));
+        if from.exists() {
+            std::fs::rename(from, to)?;
+        } else if to.exists() {
+            std::fs::remove_file(to)?;
+        }
+    }
+    std::fs::remove_file(marker)
+}
+
 async fn run() {
     let Some(directory) = data_directory() else {
         say(&["NOTICE", "Não foi possível achar onde guardar os dados (HOME não definido)."]);
@@ -817,6 +890,24 @@ async fn run() {
     if let Err(error) = std::fs::create_dir_all(&directory) {
         eprintln!("cannot create {}: {error}", directory.display());
         say(&["NOTICE", "Não foi possível criar a pasta de dados do ZapZap."]);
+        return;
+    }
+    if let Err(error) = make_private(&directory) {
+        eprintln!("cannot protect {}: {error}", directory.display());
+        say(&["NOTICE", "Não foi possível proteger a pasta de dados do ZapZap."]);
+        return;
+    }
+    // Two processes on one set of keys corrupt the encryption sessions. The lock lasts as long as `run`.
+    let Some(_lock) = lock_instance(&directory) else {
+        say(&["NOTICE", "O ZapZap já está aberto."]);
+        // Stay until the window closes, so the notice can be read.
+        let from_ui = commands();
+        while from_ui.recv().is_ok() {}
+        return;
+    };
+    if let Err(error) = set_aside_unlinked(&directory) {
+        eprintln!("cannot set aside the unlinked session: {error}");
+        say(&["NOTICE", "Não foi possível limpar a sessão antiga do ZapZap."]);
         return;
     }
     say(&["NOTICE", "Conectando ao WhatsApp..."]);
@@ -839,8 +930,9 @@ async fn run() {
             None
         }
     };
-    let shared: Shared = Arc::new(Mutex::new(State { calls: Calls::new(), ringing: None, chats: Vec::new(), recent: Vec::new(), book: ContactBook::new(), reactions: Reactions::default(), removed: Vec::new(), history: history.clone(), asked_phone: Vec::new() }));
+    let shared: Shared = Arc::new(Mutex::new(State { calls: Calls::new(), ringing: None, chats: Vec::new(), recent: Vec::new(), book: ContactBook::new(), reactions: Reactions::default(), removed: Vec::new(), history: history.clone(), asked_phone: Vec::new(), active: Vec::new(), viewing: None }));
     let (message_state, event_state, connected_state) = (shared.clone(), shared.clone(), shared.clone());
+    let unlinked_marker = directory.join(UNLINKED);
     let bot = Bot::builder()
         .with_backend(store)
         // The LID/PN cache is unbounded by default and held thousands of contacts (about 4 MiB); the rest is
@@ -850,12 +942,18 @@ async fn run() {
         .on_connected(move |client| {
             let state = connected_state.clone();
             async move {
-                say(&["RESET"]);
-                say(&["OPEN"]);
                 load_history(&state, &client).await;
             }
         })
-        .on_logged_out(|_info| async { say(&["NOTICE", "Este aparelho foi desconectado da conta. Reinicie para parear de novo."]) })
+        .on_logged_out(move |_info| {
+            let marker = unlinked_marker.clone();
+            async move {
+                if let Err(error) = std::fs::write(&marker, b"") {
+                    eprintln!("cannot write {}: {error}", marker.display());
+                }
+                say(&["NOTICE", "Este aparelho foi desconectado da conta. Reinicie para parear de novo."]);
+            }
+        })
         .on_message(move |context| on_message(message_state.clone(), context))
         .on_event_for(
             &[
@@ -1011,7 +1109,7 @@ mod tests {
     #[test]
     fn only_the_latest_messages_are_kept_for_quoting_and_ids_are_needed() {
         let jid: Jid = "5511000000001@s.whatsapp.net".parse().unwrap();
-        let mut state = State { calls: Calls::new(), ringing: None, chats: Vec::new(), recent: Vec::new(), book: ContactBook::new(), reactions: Reactions::default(), removed: Vec::new(), history: None, asked_phone: Vec::new() };
+        let mut state = State { calls: Calls::new(), ringing: None, chats: Vec::new(), recent: Vec::new(), book: ContactBook::new(), reactions: Reactions::default(), removed: Vec::new(), history: None, asked_phone: Vec::new(), active: Vec::new(), viewing: None };
         for n in 0..(QUOTABLE + 10) {
             state.remember(&jid, &format!("id{n}"), &jid, false, "texto");
         }
@@ -1023,7 +1121,7 @@ mod tests {
     #[test]
     fn long_quoted_texts_are_cut() {
         let jid: Jid = "5511000000001@s.whatsapp.net".parse().unwrap();
-        let mut state = State { calls: Calls::new(), ringing: None, chats: Vec::new(), recent: Vec::new(), book: ContactBook::new(), reactions: Reactions::default(), removed: Vec::new(), history: None, asked_phone: Vec::new() };
+        let mut state = State { calls: Calls::new(), ringing: None, chats: Vec::new(), recent: Vec::new(), book: ContactBook::new(), reactions: Reactions::default(), removed: Vec::new(), history: None, asked_phone: Vec::new(), active: Vec::new(), viewing: None };
         state.remember(&jid, "x", &jid, false, &"a".repeat(1000));
         assert_eq!(state.recent[0].text.chars().count(), QUOTED_TEXT);
     }
@@ -1045,8 +1143,35 @@ mod tests {
     }
 
     #[test]
+    fn a_new_conversation_takes_the_quietest_number_but_not_the_open_one() {
+        let mut state = State { calls: Calls::new(), ringing: None, chats: Vec::new(), recent: Vec::new(), book: ContactBook::new(), reactions: Reactions::default(), removed: Vec::new(), history: None, asked_phone: Vec::new(), active: Vec::new(), viewing: None };
+        let jid = |n: usize| -> Jid { format!("55110000{n:05}@s.whatsapp.net").parse().unwrap() };
+        for n in 0..MAX_CHATS {
+            assert_eq!(chat_number(&mut state, &jid(n), "", n as i64), Some(n));
+        }
+        state.viewing = Some(0);
+        assert_eq!(chat_number(&mut state, &jid(MAX_CHATS), "", 1000), Some(1));
+        assert_eq!(state.chats.len(), MAX_CHATS);
+        assert_eq!(state.chats[1].0, jid(MAX_CHATS));
+    }
+
+    #[test]
+    fn an_unlinked_session_is_set_aside_once() {
+        let directory = std::env::temp_dir().join(format!("zapzap-unlinked-{}", std::process::id()));
+        std::fs::create_dir_all(&directory).unwrap();
+        std::fs::write(directory.join("whatsapp.db"), b"keys").unwrap();
+        set_aside_unlinked(&directory).unwrap();
+        assert!(directory.join("whatsapp.db").exists(), "a linked session stays");
+        std::fs::write(directory.join(UNLINKED), b"").unwrap();
+        set_aside_unlinked(&directory).unwrap();
+        assert!(!directory.join("whatsapp.db").exists() && !directory.join(UNLINKED).exists());
+        assert_eq!(std::fs::read(directory.join("whatsapp.db.old")).unwrap(), b"keys");
+        std::fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
     fn the_ui_learns_each_conversation_once() {
-        let mut state = State { calls: Calls::new(), ringing: None, chats: Vec::new(), recent: Vec::new(), book: ContactBook::new(), reactions: Reactions::default(), removed: Vec::new(), history: None, asked_phone: Vec::new() };
+        let mut state = State { calls: Calls::new(), ringing: None, chats: Vec::new(), recent: Vec::new(), book: ContactBook::new(), reactions: Reactions::default(), removed: Vec::new(), history: None, asked_phone: Vec::new(), active: Vec::new(), viewing: None };
         let jid: Jid = "5511000000001@s.whatsapp.net".parse().unwrap();
         let recent = || Recent { timestamp: 1, jid: jid.clone(), name: "Ana".into(), unread: 1, messages: vec![HistoryMessage { from_me: false, at: 1, id: "A1".into(), reply: String::new(), text: "oi".into(), media: None }] };
         show_history(&mut state, vec![recent()], None);

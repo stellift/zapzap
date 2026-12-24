@@ -1851,6 +1851,8 @@ fn bubble(c: &mut Canvas, x0: i32, y: i32, message: &crate::chat::Message, start
             Delivery::Sent => (Icon::Check, TEXT_OUT_META),
             Delivery::Delivered => (Icon::CheckDouble, TEXT_OUT_META),
             Delivery::Read => (Icon::CheckDouble, READ_TICK),
+            // No tick, and a message that never left has no reactions to draw below.
+            Delivery::Failed => return,
         };
         let ticks_x = right - TICKS_WIDTH;
         icons::draw(c, ticks_x, baseline - 13, icon, tick);
