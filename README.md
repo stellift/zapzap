@@ -23,8 +23,8 @@ O motor usa uma cópia enxuta do [whatsapp-rust](https://github.com/jlucaso1/wha
 ## Limitações
 
 - Cliente não oficial: o WhatsApp pode suspender contas que o usam.
-- Abrir e enviar fotos, áudios, vídeos e documentos só funciona no motor mínimo: clique na mensagem para abrir (no programa padrão do sistema) e no `+` para enviar até 64 MB (precisa do `zenity` ou do `kdialog`). O botão do microfone grava uma mensagem de voz; clique de novo para enviar, `Esc` cancela. No motor padrão só aparece a prévia.
-- Ligações de voz individuais são experimentais, só no Linux (o motor padrão usa `parec`/`pacat`; o mínimo fala direto com o PulseAudio ou PipeWire) e sem cancelamento de eco: use fones. Não há ligação em grupo nem de vídeo.
+- Clique numa foto, áudio, vídeo ou documento para abri-lo no programa padrão do sistema; o `+` envia arquivos de até 64 MB (no Linux precisa do `zenity` ou do `kdialog`). No motor mínimo o botão do microfone grava uma mensagem de voz (clique de novo para enviar, `Esc` cancela) e há um pedido de cancelamento de eco nas ligações, atendido só se o servidor de som tiver o módulo.
+- Ligações de voz individuais são experimentais, só no Linux (o motor padrão usa `parec`/`pacat`; o mínimo fala direto com o PulseAudio ou PipeWire) e o cancelamento de eco depende do servidor de som: use fones. Não há ligação em grupo nem de vídeo.
 - Textos acima de 2 KiB são cortados. `Shift+Enter` quebra a linha na mensagem; a caixa de digitação a mostra como espaço.
 - No motor mínimo, a aba Status lista quem publicou nas últimas 24 h (clique para abrir; não é possível publicar) e as ligações recentes ficam guardadas. Canais ainda não aparecem.
 - A lista guarda as 48 conversas com atividade mais recente.

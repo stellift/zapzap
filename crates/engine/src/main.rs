@@ -9,6 +9,7 @@ use whatsapp_rust::wacore_binary::JidExt;
 use whatsapp_rust::wacore::types::call::{CallAction, IncomingCall};
 use whatsapp_rust::wacore::types::events::EventKind;
 use whatsapp_rust_chat_store::ChatStore;
+mod files;
 mod media;
 mod voice;
 
@@ -403,6 +404,58 @@ async fn send_thumbnail(shared: &Shared, chat: usize, id: &str) {
         let hex: String = bytes.iter().map(|byte| format!("{byte:02x}")).collect();
         say(&["THUMBROW", &number, id, &row.to_string(), &hex]);
     }
+}
+
+async fn open_file(shared: Shared, client: Arc<Client>, chat: usize, id: String) {
+    let (store, jid) = {
+        let state = shared.lock().expect("state");
+        (state.history.clone(), state.chats.get(chat).map(|(jid, _)| jid.clone()))
+    };
+    let (Some(store), Some(jid)) = (store, jid) else { return };
+    let _ = store.flush().await;
+    let found = store.message(&jid, &id).await.ok().flatten().filter(|stored| !stored.revoked);
+    let Some(message) = found.and_then(|stored| stored.message) else {
+        say(&["STATUS", "Este arquivo não pode mais ser aberto aqui."]);
+        return;
+    };
+    say(&["STATUS", "Baixando..."]);
+    match files::open(&client, &id, &message).await {
+        Ok(None) => say(&["STATUS", ""]),
+        Ok(Some(saved)) => say(&["STATUS", &format!("Arquivo salvo em {}", saved.display())]),
+        Err(error) => {
+            eprintln!("cannot open the file: {error}");
+            say(&["STATUS", "Não foi possível abrir o arquivo."]);
+        }
+    }
+}
+
+async fn attach_file(shared: Shared, client: Arc<Client>, chat: usize) {
+    let Some(jid) = shared.lock().expect("state").chats.get(chat).map(|(jid, _)| jid.clone()) else { return };
+    let Ok(Some(path)) = tokio::task::spawn_blocking(files::pick).await else { return };
+    say(&["STATUS", "Enviando arquivo..."]);
+    let sent = match files::message_for(&client, &path).await {
+        Ok(message) => client.send_message(&jid, message.clone()).await.map(|sent| (sent.message_id, message)).map_err(|error| error.to_string()),
+        Err(error) => Err(error),
+    };
+    let (id, message) = match sent {
+        Ok(sent) => sent,
+        Err(error) => {
+            eprintln!("cannot send the file: {error}");
+            say(&["STATUS", "Não foi possível enviar o arquivo."]);
+            return;
+        }
+    };
+    let history = shared.lock().expect("state").history.clone();
+    if let Some(history) = history {
+        let _ = history.record_outgoing(&jid, id.clone(), &message, whatsapp_rust::wacore::time::now_utc());
+    }
+    let now = whatsapp_rust::wacore::time::now_utc().timestamp();
+    let number = chat.to_string();
+    if let Some(media) = media_of(&message) {
+        say(&["MSG", &number, "1", "0", &stamp_at(now), &id, "", &media.caption]);
+        say_media(&number, &id, &media);
+    }
+    say(&["STATUS", ""]);
 }
 
 const OLDER_PAGE: i64 = 16;
@@ -1012,8 +1065,11 @@ async fn serve_commands(shared: Shared, client: Arc<Client>, mut commands: mpsc:
                 }
             }
             Command::Answer => answer_call(&shared, &client),
-            Command::OpenFile { .. } | Command::Attach { .. } => {
-                say(&["STATUS", "Este motor ainda não abre nem envia arquivos."]);
+            Command::OpenFile { chat, id } => {
+                tokio::spawn(open_file(shared.clone(), client.clone(), chat, id));
+            }
+            Command::Attach { chat } => {
+                tokio::spawn(attach_file(shared.clone(), client.clone(), chat));
             }
             Command::Record { .. } | Command::RecordSend | Command::RecordCancel => {
                 say(&["RECORDEND"]);

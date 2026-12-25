@@ -79,6 +79,7 @@ impl Command {
         self.raw(b"P")
             .property("media.name", "Ligação")
             .property("media.role", "phone")
+            .property("filter.want", "echo-cancel")
             .raw(b"N")
     }
 }
