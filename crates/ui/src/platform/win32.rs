@@ -174,6 +174,7 @@ unsafe fn key_down(virtual_key: u32) -> Option<Key> {
         0x41..=0x5a if ctrl && !alt => Key::Ctrl((virtual_key as u8 + 32) as char, shift),
         0x08 if ctrl => edit(EditKey::Backspace),
         0x08 => Key::Backspace,
+        0x0d if shift => Key::Char('\u{2028}'),
         0x0d => Key::Enter,
         0x1b => Key::Escape,
         0x21 => Key::PageUp,

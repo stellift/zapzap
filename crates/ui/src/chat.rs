@@ -2801,9 +2801,16 @@ impl Chat {
         let text = self.messages[index].text();
         let len = text.len().min(MESSAGE_CAPACITY);
         let mut copy = [0u8; MESSAGE_CAPACITY];
-        copy[..len].copy_from_slice(&text.as_bytes()[..len]);
+        let mut at = 0;
+        for c in text.chars() {
+            let c = if c == '\u{2028}' { '\n' } else { c };
+            if at + c.len_utf8() > len {
+                break;
+            }
+            at += c.encode_utf8(&mut copy[at..]).len();
+        }
         self.clip = copy;
-        self.clip_len = len;
+        self.clip_len = at;
         self.clip_pending = true;
     }
 
@@ -3224,9 +3231,16 @@ impl Chat {
             return;
         }
         let mut copy = [0u8; MESSAGE_CAPACITY];
-        copy[..len].copy_from_slice(&text.as_bytes()[..len]);
+        let mut at = 0;
+        for c in text.chars() {
+            let c = if c == '\u{2028}' { '\n' } else { c };
+            if at + c.len_utf8() > len {
+                break;
+            }
+            at += c.encode_utf8(&mut copy[at..]).len();
+        }
         self.clip = copy;
-        self.clip_len = len;
+        self.clip_len = at;
         self.clip_pending = true;
     }
 
@@ -3250,7 +3264,12 @@ impl Chat {
             return;
         }
         for c in text.chars() {
-            self.insert(if matches!(c, '\n' | '\r' | '\t') { ' ' } else { c });
+            match c {
+                '\r' => {}
+                '\n' if self.focus == Focus::Message => self.insert('\u{2028}'),
+                '\n' | '\t' => self.insert(' '),
+                c => self.insert(c),
+            }
         }
         self.caret_on = true;
     }

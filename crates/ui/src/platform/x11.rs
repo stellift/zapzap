@@ -338,6 +338,7 @@ impl Window {
             0xfe53 => Key::Dead('~'),
             0xfe57 => Key::Dead('¨'),
             0xff08 => Key::Backspace,
+            0xff0d | 0xff8d if shift => Key::Char('\u{2028}'),
             0xff0d | 0xff8d => Key::Enter,
             0xff1b => Key::Escape,
             0xff52 => Key::Up,

@@ -56,6 +56,12 @@ pub fn say(fields: &[&str]) {
 /// Longest field, in bytes. The ui holds this much of a message and drops what does not fit its line.
 pub const FIELD_CAPACITY: usize = 2048;
 
+pub const LINE_BREAK: char = '\u{2028}';
+
+fn typed(text: &str) -> String {
+    text.replace(LINE_BREAK, "\n")
+}
+
 /// A field as it may go on a line. Most of them carry text written by other people: a line break or a tab
 /// in it would be read by the ui as another command or another field.
 fn clean(field: &str) -> String {
@@ -67,7 +73,15 @@ fn clean(field: &str) -> String {
     while !field.is_char_boundary(end) {
         end -= 1;
     }
-    let mut cleaned: String = field[..end].chars().map(|c| if c.is_control() { ' ' } else { c }).collect();
+    let mut cleaned: String = field[..end]
+        .chars()
+        .filter(|&c| c != '\r')
+        .map(|c| match c {
+            '\n' => LINE_BREAK,
+            c if c.is_control() => ' ',
+            c => c,
+        })
+        .collect();
     if end < field.len() {
         cleaned.push(MORE);
     }
@@ -115,7 +129,7 @@ pub fn parse_command(line: &str) -> Option<Command> {
     }
     if let Some(rest) = line.strip_prefix("EDIT\t") {
         let mut fields = rest.splitn(3, '\t');
-        return Some(Command::Edit { chat: fields.next()?.parse().ok()?, id: fields.next()?.to_string(), text: fields.next()?.to_string() });
+        return Some(Command::Edit { chat: fields.next()?.parse().ok()?, id: fields.next()?.to_string(), text: typed(fields.next()?) });
     }
     if let Some(rest) = line.strip_prefix("MUTE\t") {
         let mut fields = rest.splitn(2, '\t');
@@ -136,7 +150,7 @@ pub fn parse_command(line: &str) -> Option<Command> {
     }
     if let Some(rest) = line.strip_prefix("REPLY\t") {
         let mut fields = rest.splitn(3, '\t');
-        return Some(Command::Reply { chat: fields.next()?.parse().ok()?, id: fields.next()?.to_string(), text: fields.next()?.to_string() });
+        return Some(Command::Reply { chat: fields.next()?.parse().ok()?, id: fields.next()?.to_string(), text: typed(fields.next()?) });
     }
     if let Some(rest) = line.strip_prefix("VIEW\t") {
         return Some(Command::View { chat: rest.parse().ok()? });
@@ -152,7 +166,7 @@ pub fn parse_command(line: &str) -> Option<Command> {
     }
     let mut fields = line.splitn(3, '\t');
     match (fields.next()?, fields.next(), fields.next()) {
-        ("SEND", Some(chat), Some(text)) => Some(Command::Send { chat: chat.parse().ok()?, text: text.to_string() }),
+        ("SEND", Some(chat), Some(text)) => Some(Command::Send { chat: chat.parse().ok()?, text: typed(text) }),
         ("DIAL", Some(name), None) => Some(Command::Dial { name: name.to_string() }),
         ("ANSWER", None, None) => Some(Command::Answer),
         ("HANGUP", None, None) => Some(Command::Hangup),

@@ -199,6 +199,7 @@ impl Iterator for Pieces<'_> {
         let c = self.chars.next()?;
         Some(match c as u32 {
             0xFE0F | 0x200D | 0x1F3FB..=0x1F3FF => Piece::Skip,
+            0x2028 => Piece::Glyph(' '),
             0x1F1E7 if self.chars.peek() == Some(&'\u{1F1F7}') => {
                 self.chars.next();
                 find_emoji(BRAZIL_FLAG).map_or(Piece::Glyph('?'), Piece::Emoji)
@@ -259,6 +260,8 @@ pub struct Lines<'a> {
     max_width: i32,
 }
 
+const BREAK: char = '\u{2028}';
+
 pub fn lines(text: &str, style: u16, max_width: i32) -> Lines<'_> {
     Lines { rest: text.trim_start(), style, max_width }
 }
@@ -280,6 +283,11 @@ impl<'a> Iterator for Lines<'a> {
             }
             end = word_end;
             pos = word_end + text[word_end..].find(|c: char| !c.is_whitespace()).unwrap_or(text.len() - word_end);
+            if let Some(at) = text[word_end..pos].find(BREAK) {
+                let after = &text[word_end + at + BREAK.len_utf8()..];
+                self.rest = after.trim_start_matches(|c: char| c.is_whitespace() && c != BREAK);
+                return Some(&text[..end]);
+            }
         }
         self.rest = text[end..].trim_start();
         Some(&text[..end])
