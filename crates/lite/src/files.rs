@@ -1,4 +1,5 @@
-use crate::history::{self, private_file, Fetch, Open};
+use crate::history::{Fetch, Open};
+use crate::platform::{self, private_file, Watched};
 use crate::receive::{Incoming, Update};
 use crate::send;
 use crate::signal_store::{Database, SignalStore};
@@ -6,10 +7,8 @@ use base64::prelude::{Engine, BASE64_URL_SAFE_NO_PAD};
 use std::ffi::CStr;
 use std::fs::File;
 use std::io::{self, BufWriter, Read, Write};
-use std::os::fd::AsRawFd;
-use std::os::unix::fs::{DirBuilderExt, MetadataExt};
 use std::path::{Path, PathBuf};
-use std::process::{Child, ChildStdout, Command, Stdio};
+use std::process::{Child, Command, Stdio};
 use std::time::Instant;
 use wacore::download::{DownloadUtils, Downloadable, MediaRoute, MediaType};
 use wacore::iq::mediaconn::{MediaConnResponse, MediaConnSpec};
@@ -168,15 +167,8 @@ fn stored(database: &Database, id: &str) -> Result<Option<Stored>> {
 }
 
 fn cache_directory() -> io::Result<PathBuf> {
-    let base = std::env::var_os("XDG_CACHE_HOME").map(PathBuf::from).filter(|path| path.is_absolute());
-    let base = base
-        .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".cache")))
-        .ok_or(io::ErrorKind::NotFound)?;
-    let directory = base.join("zapzap-lite");
-    std::fs::DirBuilder::new().recursive(true).mode(0o700).create(&directory)?;
-    if std::fs::metadata(&directory)?.mode() & 0o077 != 0 {
-        return Err(io::ErrorKind::PermissionDenied.into());
-    }
+    let directory = platform::cache_directory().ok_or(io::ErrorKind::NotFound)?;
+    platform::private_directory(&directory)?;
     Ok(directory)
 }
 
@@ -198,8 +190,7 @@ fn not_recorded() {
 }
 
 fn open_file(path: &Path, extension: &str) {
-    let opened = OPENED.contains(&extension)
-        && Command::new("xdg-open").arg(path).stdin(Stdio::null()).stdout(Stdio::null()).spawn().is_ok();
+    let opened = OPENED.contains(&extension) && platform::open(path);
     if opened {
         status("");
     } else {
@@ -216,7 +207,7 @@ struct Download {
 
 struct Picker {
     chat: Jid,
-    output: ChildStdout,
+    output: Watched,
     chosen: Vec<u8>,
 }
 
@@ -248,8 +239,8 @@ impl Files {
     }
 
     pub fn descriptor(&self) -> Option<i32> {
-        let picker = self.picker.as_ref().map(|picker| picker.output.as_raw_fd());
-        let recorder = self.recording.as_ref().filter(|recording| recording.sending).and_then(|recording| recording.child.stdout.as_ref()).map(AsRawFd::as_raw_fd);
+        let picker = self.picker.as_ref().map(|picker| picker.output.descriptor);
+        let recorder = self.recording.as_ref().filter(|recording| recording.sending).and_then(|recording| recording.child.stdout.as_ref()).map(platform::child_descriptor);
         recorder.or(picker).or_else(|| self.download.as_ref().map(|download| download.fetch.descriptor()))
     }
 
@@ -372,22 +363,23 @@ impl Files {
         if self.picker.is_some() || self.upload.is_some() {
             return;
         }
-        let spawn = |program: &str, arguments: &[&str]| Command::new(program).args(arguments).stdin(Stdio::null()).stdout(Stdio::piped()).spawn();
-        let child = spawn("zenity", &["--file-selection", "--title=Enviar arquivo"]).or_else(|_| spawn("kdialog", &["--getopenfilename"]));
-        match child.ok().and_then(|mut child| child.stdout.take()) {
-            Some(output) => self.picker = Some(Picker { chat, output, chosen: Vec::new() }),
-            None => status("Instale o zenity ou o kdialog para escolher arquivos."),
+        match platform::choose_file() {
+            Ok(output) => self.picker = Some(Picker { chat, output, chosen: Vec::new() }),
+            Err(error) => {
+                eprintln!("cannot choose a file: {error}");
+                status(platform::NO_PICKER);
+            }
         }
     }
 
     fn choose(&mut self) -> send::Output {
         let mut output = send::Output::default();
         let Some(picker) = self.picker.as_mut() else { return output };
-        if !history::readable(picker.output.as_raw_fd()) {
+        if !platform::readable(picker.output.descriptor) {
             return output;
         }
         let mut chunk = [0u8; 512];
-        let count = picker.output.read(&mut chunk).unwrap_or(0);
+        let count = picker.output.reader.read(&mut chunk).unwrap_or(0);
         if count > 0 && picker.chosen.len() < 4096 {
             picker.chosen.extend_from_slice(&chunk[..count]);
             return output;
@@ -397,7 +389,7 @@ impl Files {
         if chosen.is_empty() {
             return output;
         }
-        let path = PathBuf::from(<std::ffi::OsStr as std::os::unix::ffi::OsStrExt>::from_bytes(chosen));
+        let path = platform::path_from(chosen);
         match std::fs::metadata(&path) {
             Ok(file) if file.is_file() && file.len() > 0 && file.len() <= MAX_UPLOAD => {
                 status("Enviando arquivo...");
@@ -411,6 +403,9 @@ impl Files {
 
     pub fn record(&mut self, chat: Jid, program: &Path) {
         self.cancel_recording();
+        if !program.is_file() {
+            return not_recorded();
+        }
         let spawned = cache_directory().and_then(|directory| {
             let path = directory.join("voice.ogg");
             let child = Command::new(program).arg("--record").arg(&path).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn()?;
@@ -444,7 +439,7 @@ impl Files {
         let mut output = send::Output::default();
         let Some(recording) = self.recording.as_mut().filter(|recording| recording.sending) else { return output };
         let Some(printed) = recording.child.stdout.as_mut() else { return output };
-        if !history::readable(printed.as_raw_fd()) {
+        if !platform::readable(platform::child_descriptor(printed)) {
             return output;
         }
         let mut chunk = [0u8; 32];

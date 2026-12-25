@@ -2,7 +2,6 @@ use super::{Screen, MAX_CHATS};
 use crate::appstate::{self, Event};
 use crate::history;
 use crate::older::Wanted;
-use std::process::{Command, Stdio};
 use wacore::libsignal::protocol::error::Result;
 use wacore_binary::Jid;
 use zapzap_core::contacts::ContactBook;
@@ -185,12 +184,7 @@ impl Screen {
         }
         let last = self.rows(c"SELECT text FROM messages WHERE chat=?1 AND from_me=0 ORDER BY ts DESC, id DESC LIMIT 1", Some(&jid.to_string()))?.pop();
         let Some(text) = last else { return Ok(()) };
-        let body = text.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;");
-        let _ = Command::new("notify-send")
-            .args(["--app-name=ZapZap", "--", self.name_of(jid)?.as_str(), body.as_str()])
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .spawn();
+        crate::platform::notify(self.name_of(jid)?.as_str(), &text);
         Ok(())
     }
 

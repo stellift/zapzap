@@ -31,7 +31,7 @@ fn connect(host: &str) -> io::Result<Tls> {
 
 pub fn open_media(host: &str) -> io::Result<Link> {
     let tls = connect(host)?;
-    let descriptor = std::os::fd::AsRawFd::as_raw_fd(&tls.sock);
+    let descriptor = crate::platform::socket_descriptor(&tls.sock);
     Ok(Link { stream: Box::new(tls), descriptor })
 }
 
@@ -81,7 +81,7 @@ impl WebSocket {
     }
 
     pub fn descriptor(&self) -> i32 {
-        std::os::fd::AsRawFd::as_raw_fd(&self.0.sock)
+        crate::platform::socket_descriptor(&self.0.sock)
     }
 
     pub fn send(&mut self, opcode: u8, payload: &[u8], mask: [u8; 4]) -> io::Result<()> {

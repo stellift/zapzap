@@ -9,6 +9,7 @@ mod net;
 mod number;
 mod older;
 mod pace;
+mod platform;
 mod prekeys;
 mod presence;
 mod pulse;
@@ -21,8 +22,7 @@ mod ui;
 
 use base64::prelude::{Engine, BASE64_STANDARD};
 use std::collections::VecDeque;
-use std::io::{self, Read};
-use std::path::PathBuf;
+use std::io;
 use std::time::{Duration, Instant};
 use signal_store::{Database, SignalStore};
 use stanza::End;
@@ -44,14 +44,8 @@ const SERVER: &str = "s.whatsapp.net";
 
 fn random<const N: usize>() -> io::Result<[u8; N]> {
     let mut bytes = [0; N];
-    std::fs::File::open("/dev/urandom")?.read_exact(&mut bytes)?;
+    rand::fill(&mut bytes[..]);
     Ok(bytes)
-}
-
-fn data_directory() -> Option<PathBuf> {
-    let base = std::env::var_os("XDG_DATA_HOME").map(PathBuf::from).filter(|p| p.is_absolute());
-    let base = base.or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".local/share")))?;
-    Some(base.join("zapzap-lite"))
 }
 
 fn load_device(store: &store::Store) -> Result<Device, Failure> {
@@ -729,9 +723,8 @@ fn lock_instance(directory: &std::path::Path) -> Option<std::fs::File> {
 }
 
 fn run() -> Result<(), Failure> {
-    let directory = data_directory().ok_or("HOME is not set")?;
-    std::fs::create_dir_all(&directory)?;
-    std::fs::set_permissions(&directory, std::os::unix::fs::PermissionsExt::from_mode(0o700))?;
+    let directory = platform::data_directory().ok_or("there is no home directory")?;
+    platform::private_directory(&directory)?;
     let Some(_lock) = lock_instance(&directory) else {
         say(&["NOTICE", "O ZapZap já está aberto."]);
         std::io::copy(&mut std::io::stdin().lock(), &mut std::io::sink())?;
@@ -851,15 +844,8 @@ fn run() -> Result<(), Failure> {
     }
 }
 
-extern "C" {
-    fn signal(number: i32, handler: usize) -> usize;
-}
-
-const SIGCHLD: i32 = 17;
-const SIG_IGN: usize = 1;
-
 fn main() {
-    unsafe { signal(SIGCHLD, SIG_IGN) };
+    platform::ignore_children();
     if let Err(error) = run() {
         eprintln!("{error}");
         say(&["NOTICE", "A conexão com o WhatsApp caiu."]);

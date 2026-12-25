@@ -155,7 +155,7 @@ pub unsafe fn start_core() {
     let own_len = GetModuleFileNameW(0, own.as_mut_ptr(), own.len() as u32) as usize;
     let folder = own[..own_len.min(own.len())].iter().rposition(|&unit| unit == b'\\' as u16).map_or(0, |at| at + 1);
     let mut command = Wide::<600>::new();
-    command.text("\"").push(own[..folder].iter().copied()).text(if has_argument("--demo") { "zapzap-core.exe\"" } else { "zapzap-engine.exe\"" });
+    command.text("\"").push(own[..folder].iter().copied()).text(if has_argument("--demo") { "zapzap-core.exe\"" } else if has_argument("--lite") { "zapzap-lite.exe\"" } else { "zapzap-engine.exe\"" });
 
     let mut startup: StartupInfo = core::mem::zeroed();
     startup.cb = size_of::<StartupInfo>() as u32;

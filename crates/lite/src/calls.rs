@@ -4,7 +4,7 @@ use crate::send::reach::{encrypt_for, Reach};
 use crate::send::{attribute, is_own, own_address, Event as Sent, Stage};
 use crate::signal_store::{Database, SignalStore};
 use std::io::{self, Read, Write};
-use std::os::fd::AsRawFd;
+use crate::platform::{self, readable};
 use std::path::PathBuf;
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 use std::time::{Duration, Instant};
@@ -47,7 +47,6 @@ const ANSWER_TIMEOUT: Duration = Duration::from_secs(30);
 const RELAY_TIMEOUT: Duration = Duration::from_secs(10);
 const RING_TIME: Duration = Duration::from_secs(60);
 const MAX_REPORT: usize = 4096;
-const READABLE: i16 = 1;
 
 #[derive(Default)]
 pub struct Output {
@@ -94,30 +93,10 @@ struct Voice {
     pending: Vec<u8>,
 }
 
-#[repr(C)]
-struct PollDescriptor {
-    descriptor: i32,
-    events: i16,
-    found: i16,
-}
-
-unsafe extern "C" {
-    fn poll(descriptors: *mut PollDescriptor, count: u64, timeout: i32) -> i32;
-}
-
-fn readable(descriptor: i32) -> bool {
-    let mut waiting = PollDescriptor {
-        descriptor,
-        events: READABLE,
-        found: 0,
-    };
-    unsafe { poll(&mut waiting, 1, 0) > 0 }
-}
-
 pub fn program() -> PathBuf {
     std::env::current_exe()
         .unwrap_or_default()
-        .with_file_name("zapzap-call")
+        .with_file_name(platform::CALL_PROGRAM)
 }
 
 fn machine_audio() -> Audio {
@@ -317,7 +296,7 @@ impl Calls {
 
     pub fn descriptor(&self) -> Option<i32> {
         let voice = self.live.as_ref()?.voice.as_ref()?;
-        Some(voice.output.as_raw_fd())
+        Some(platform::child_descriptor(&voice.output))
     }
 
     pub fn deadline(&self) -> Option<Instant> {
@@ -485,7 +464,7 @@ impl Calls {
         let Some(live) = self.live.as_mut() else {
             return output;
         };
-        let ready = |voice: &&mut Voice| readable(voice.output.as_raw_fd());
+        let ready = |voice: &&mut Voice| readable(platform::child_descriptor(&voice.output));
         let report = live
             .voice
             .as_mut()

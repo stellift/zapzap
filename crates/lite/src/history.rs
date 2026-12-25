@@ -1,3 +1,4 @@
+use crate::platform::{private_file, readable};
 use crate::receive::{
     learn, note_reaction, phone_of, replied_id, seconds, text_of, ME, ONLY_ON_PHONE, UNREADABLE,
     UNSUPPORTED,
@@ -121,19 +122,6 @@ pub fn name_of(database: &Database, jid: &Jid) -> Result<Option<String>> {
         &[Text(&key), Text(phone.as_deref().unwrap_or_default())],
     )?;
     Ok(found.into_iter().next())
-}
-
-#[repr(C)]
-struct PollDescriptor {
-    descriptor: i32,
-    events: i16,
-    found: i16,
-}
-
-const READABLE: i16 = 1;
-
-unsafe extern "C" {
-    fn poll(descriptors: *mut PollDescriptor, count: u64, timeout: i32) -> i32;
 }
 
 struct Blob<'a> {
@@ -868,25 +856,6 @@ impl History {
     }
 }
 
-pub(crate) fn private_file(path: &std::path::Path) -> io::Result<File> {
-    use std::os::unix::fs::OpenOptionsExt;
-    File::options()
-        .create(true)
-        .write(true)
-        .truncate(true)
-        .mode(0o600)
-        .open(path)
-}
-
-pub(crate) fn readable(descriptor: i32) -> bool {
-    let mut wait = PollDescriptor {
-        descriptor,
-        events: READABLE,
-        found: 0,
-    };
-    unsafe { poll(&mut wait, 1, 0) != 0 }
-}
-
 impl Fetch {
     pub(crate) fn begin(
         open: Open,
@@ -1428,7 +1397,6 @@ pub(crate) mod tests {
     use super::*;
     use std::cell::RefCell;
     use std::net::{TcpListener, TcpStream};
-    use std::os::fd::AsRawFd;
     use std::sync::atomic::{AtomicU32, Ordering};
     use wa::history_sync::HistorySyncType;
     use waproto::buffa::Message as _;
@@ -1466,7 +1434,7 @@ pub(crate) mod tests {
             let _ = peer.write_all(&answer);
         });
         Ok(Link {
-            descriptor: stream.as_raw_fd(),
+            descriptor: crate::platform::socket_descriptor(&stream),
             stream: Box::new(stream),
         })
     }

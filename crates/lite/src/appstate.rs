@@ -1,4 +1,5 @@
-use crate::history::{broken, private_file, put, remember, Fetch, Open, Wire, SAVED};
+use crate::history::{broken, put, remember, Fetch, Open, Wire, SAVED};
+use crate::platform::private_file;
 use crate::receive::{forget_content, lookup, now, phone_of, seconds};
 use crate::send::actions::wire_person;
 use crate::send::Value::{Blob, Number, Text};
