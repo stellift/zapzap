@@ -1,6 +1,3 @@
-//! Reads a payload from stdin and prints the matrix as lines of 0/1. With a mask argument (0-7)
-//! it forces that mask, otherwise it picks the best one.
-
 use std::io::Read;
 
 fn main() {

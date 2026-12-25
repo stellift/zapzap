@@ -1,20 +1,14 @@
-//! The line protocol between this process and the ui. Fields are separated by tabs and the last
-//! one is free text. The ui documents what it accepts in `handle_line`; what it sends is `SEND`.
-
 use std::io::{BufRead, Write};
 use std::sync::mpsc::{self, Receiver};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-/// Brazil is one time zone for practical purposes: Brasilia time, UTC-3, no daylight saving.
 const BRASILIA_OFFSET_SECONDS: i64 = -3 * 3600;
 
 pub enum Command {
     OpenFile { chat: usize, id: String },
     Attach { chat: usize },
     Send { chat: usize, text: String },
-    /// Delete for everyone the message of ours with this id.
     Delete { chat: usize, id: String },
-    /// An emoji reaction on the message with this id; an empty emoji takes the reaction back.
     React { chat: usize, id: String, emoji: String },
     Star { chat: usize, id: String, starred: bool },
     MarkRead { chat: usize },
@@ -24,27 +18,18 @@ pub enum Command {
     Mute { chat: usize, muted: bool },
     ClearChat { chat: usize },
     DeleteChat { chat: usize },
-    /// A text that answers the message with this id.
     Reply { chat: usize, id: String, text: String },
-    /// The ui placed a voice call to `name`.
     Dial { name: String },
     Answer,
     Hangup,
-    /// The ui's call button of a conversation.
     DialChat { chat: usize },
-    /// The microphone switched off (or back on) during a call.
     CallMute { muted: bool },
-    /// The ui opened this conversation: its number must not be given to another one.
     View { chat: usize },
-    /// The ui wants the last message of this conversation shown as a desktop notification.
     Notify { chat: usize },
-    /// The ui shows the new-conversation panel and wants the contacts that match `query`.
     Contacts { query: String },
-    /// The ui picked a contact that has no conversation yet.
     OpenChat { name: String },
 }
 
-/// One line for the ui. When the ui has closed the pipe there is nobody to serve: exit.
 pub fn say(fields: &[&str]) {
     let fields: Vec<_> = fields.iter().map(|field| clean(field)).collect();
     let mut out = std::io::stdout().lock();
@@ -53,7 +38,6 @@ pub fn say(fields: &[&str]) {
     }
 }
 
-/// Longest field, in bytes. The ui holds this much of a message and drops what does not fit its line.
 pub const FIELD_CAPACITY: usize = 2048;
 
 pub const LINE_BREAK: char = '\u{2028}';
@@ -62,8 +46,6 @@ fn typed(text: &str) -> String {
     text.replace(LINE_BREAK, "\n")
 }
 
-/// A field as it may go on a line. Most of them carry text written by other people: a line break or a tab
-/// in it would be read by the ui as another command or another field.
 fn clean(field: &str) -> String {
     const MORE: char = '…';
     let mut end = field.len().min(FIELD_CAPACITY);
@@ -88,7 +70,6 @@ fn clean(field: &str) -> String {
     cleaned
 }
 
-/// Commands typed in the ui, read on a thread of their own so the connection never waits for them.
 pub fn commands() -> Receiver<Command> {
     let (sender, receiver) = mpsc::channel();
     std::thread::spawn(move || {
@@ -181,8 +162,6 @@ pub fn clock_at(unix_seconds: i64) -> String {
     format!("{:02}:{:02}", day / 3600, day % 3600 / 60)
 }
 
-/// The `time` field of `MSG` and `PAST`: the time of day and, after a space, the calendar day (days
-/// since 1970-01-01, Brasilia time), which the ui turns into the chip above the day's messages.
 pub fn stamp_at(unix_seconds: i64) -> String {
     format!("{} {}", clock_at(unix_seconds), (unix_seconds + BRASILIA_OFFSET_SECONDS).div_euclid(86_400))
 }
@@ -191,7 +170,6 @@ pub fn clock() -> String {
     clock_at(SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |elapsed| elapsed.as_secs() as i64))
 }
 
-/// "visto por último hoje às 09:48", from Brasilia calendar days.
 pub fn last_seen_text(now: i64, seen: i64) -> String {
     const OFFSET: i64 = -3 * 3600;
     let days_ago = (now + OFFSET).div_euclid(86_400) - (seen + OFFSET).div_euclid(86_400);
@@ -206,7 +184,6 @@ pub fn last_seen_text(now: i64, seen: i64) -> String {
     }
 }
 
-/// (year, month, day) of a day count since 1970-01-01 (Howard Hinnant's civil-from-days).
 pub fn civil_date(unix_seconds: i64) -> (i64, i64, i64) {
     let z = unix_seconds.div_euclid(86_400) + 719_468;
     let era = z.div_euclid(146_097);
@@ -307,7 +284,6 @@ mod tests {
     }
 }
 
-/// What the ui is told when it asks for contacts: it forgets its list, then gets the matches.
 pub fn contacts_reply(names: &[&str]) -> Vec<Vec<String>> {
     let mut lines = vec![vec!["CONTACTRESET".to_string()]];
     lines.extend(names.iter().map(|name| vec!["CONTACT".to_string(), name.to_string()]));

@@ -1,12 +1,3 @@
-//! Lossless packing of coverage bitmaps (glyphs and icons); the runtime side is crates/ui/src/pack.rs.
-
-/// Lossless packing of a coverage bitmap: `height` rows of `stride` bytes (`width * 3` for a glyph, `width` for an icon). Each byte
-/// is predicted from its left, upper and upper-left neighbours (PNG's Paeth predictor, over the
-/// sub-pixel stream, with 0 outside the glyph) and the difference is stored as tokens:
-///   00nnnnnn            n + 1 zeros
-///   010nnnnn h.. (n+3 signed nibbles, high nibble first, padded to a byte)
-///   10nnnnnn b..        n + 1 bytes as they are
-/// The runtime decodes the whole glyph into a stack buffer before drawing it.
 pub fn paeth(left: u8, up: u8, up_left: u8) -> u8 {
     let (a, b, c) = (left as i32, up as i32, up_left as i32);
     let p = a + b - c;
@@ -65,7 +56,6 @@ pub fn pack(stride: usize, height: usize, coverage: &[u8]) -> Vec<u8> {
     out
 }
 
-/// The inverse of `pack`, kept here to check every glyph round-trips.
 pub fn unpack(stride: usize, height: usize, packed: &[u8]) -> Vec<u8> {
     let mut out = vec![0u8; stride * height];
     let (mut at, mut i) = (0, 0);
@@ -102,4 +92,3 @@ pub fn unpack(stride: usize, height: usize, packed: &[u8]) -> Vec<u8> {
     assert_eq!(at, packed.len(), "packed glyph has trailing bytes");
     out
 }
-

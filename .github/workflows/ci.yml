@@ -1,9 +1,5 @@
 name: Build
 
-# Builds ZapZap everywhere it can be built. The ui talks to X11 with raw Linux system calls (no libc), so
-# it only exists for Linux; the engine (the WhatsApp connection) and the demo core are plain Rust and are
-# built for Windows, macOS and FreeBSD as well.
-
 on:
   push:
     branches: [main]
@@ -124,7 +120,6 @@ jobs:
             curl -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain stable
             . "$HOME/.cargo/env"
             ./scripts/fetch-fork.sh
-            # Outside the synced directory: the build tree is several gigabytes.
             export CARGO_TARGET_DIR="$HOME/target"
             cargo test -p zapzap-core
             cargo test -p zapzap-engine

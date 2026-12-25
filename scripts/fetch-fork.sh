@@ -1,6 +1,4 @@
 #!/bin/sh
-# Puts the trimmed whatsapp-rust the workspace builds against next to the repository (../whatsapp-rust):
-# upstream v0.7.0 with patches/whatsapp-rust-0.7.0.patch on top. Safe to run again.
 set -eu
 root=$(cd "$(dirname "$0")/.." && pwd)
 fork="$root/../whatsapp-rust"

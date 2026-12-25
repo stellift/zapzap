@@ -1,6 +1,3 @@
-//! Stand-in conversations for developing the ui without a paired account, and a contact who
-//! answers: `zapzap-core --demo`.
-
 use std::sync::mpsc::RecvTimeoutError;
 use std::time::{Duration, Instant};
 
@@ -13,7 +10,6 @@ use crate::trim;
 const DELIVERED_AFTER: Duration = Duration::from_millis(500);
 const READ_AFTER: Duration = Duration::from_millis(1200);
 const REPLY_AFTER: Duration = Duration::from_millis(2600);
-/// How many contacts the ui keeps at a time.
 const UI_CONTACTS: usize = 40;
 const RING_FOR: Duration = Duration::from_millis(2500);
 const NO_ANSWER_AFTER: Duration = Duration::from_secs(8);
@@ -21,7 +17,6 @@ const MISSED_AFTER: Duration = Duration::from_secs(25);
 const INCOMING_AFTER: Duration = Duration::from_secs(20);
 const IDLE: Duration = Duration::from_secs(3600);
 
-/// (name, status, unread)
 const CHATS: [(&str, &str, u8); 8] = [
     ("Ana", "online", 0),
     ("Família", "Mãe, Pai, Julia, você", 3),
@@ -33,14 +28,10 @@ const CHATS: [(&str, &str, u8); 8] = [
     ("Julia", "visto por último sexta-feira", 0),
 ];
 
-/// (message, the message it answers): history entries that quote an earlier one.
 const QUOTED: [(usize, usize); 2] = [(12, 11), (14, 13)];
 
-/// (history entry, kind, width, height, label): entries that carry a photo, video, voice or document.
-/// Kinds are the ones of the `MEDIA` line: 1 photo, 2 video, 3 voice, 4 document.
 const MEDIA: [(usize, u8, u32, u32, &str); 4] = [(30, 1, 1600, 1200, ""), (31, 2, 1280, 720, "0:24"), (32, 3, 0, 0, "0:12"), (33, 4, 0, 0, "Cardápio da semana.pdf")];
 
-/// (conversation, sent by me, text, time)
 const HISTORY: [(usize, bool, &str, &str); 34] = [
     (0, false, "Oi! Vamos almoçar hoje?", "12:31"),
     (0, true, "Bora! Onde você quer ir?", "12:33"),
@@ -80,7 +71,6 @@ const HISTORY: [(usize, bool, &str, &str); 34] = [
 
 const FAVORITES: [&str; 3] = ["Mãe", "Bruno", "Grupo da faculdade"];
 
-/// (kind: 0 received, 1 missed, 2 outgoing, count, time, name)
 const CALLS: [(u8, u8, &str, &str); 8] = [
     (0, 1, "10:12", "Mãe"),
     (0, 2, "Ontem", "Mãe"),
@@ -92,17 +82,14 @@ const CALLS: [(u8, u8, &str, &str); 8] = [
     (2, 1, "segunda-feira", "Mãe"),
 ];
 
-/// (segments, unseen, time, name)
 const STORIES: [(u8, u8, &str, &str); 3] = [(4, 1, "Hoje às 10:40", "Helena"), (3, 0, "Ontem às 21:53", "Otávio"), (2, 0, "Ontem às 12:19", "Lívia")];
 
-/// (unread, time, name, preview)
 const CHANNELS: [(u16, &str, &str, &str); 3] = [
     (12, "10:53", "Receitas da Semana", "Pão caseiro sem sova em quatro passos."),
     (3, "10:13", "Clube de Leitura", "O livro do mês já foi escolhido."),
     (0, "sexta-feira", "Trilhas do Fim de Semana", "Saída confirmada para sábado às 7h."),
 ];
 
-/// (verified, followers, name)
 const SUGGESTIONS: [(u8, &str, &str); 5] = [
     (1, "3 mil seguidores", "Horta em Casa"),
     (1, "12 mil seguidores", "Ciclismo Urbano"),
@@ -111,7 +98,6 @@ const SUGGESTIONS: [(u8, &str, &str); 5] = [
     (1, "40 mil seguidores", "Céu Noturno"),
 ];
 
-/// Contacts of the new-conversation panel, in alphabetical order with the numbers first.
 const CONTACTS: [&str; 14] = [
     "Ana", "Bruno", "Carlos", "Família", "Grupo da faculdade", "Helena", "Julia", "Lívia", "Mãe", "Mercado", "Otávio", "Paulo", "Renata", "Trabalho",
 ];
@@ -130,7 +116,6 @@ fn opening_lines() -> Vec<Vec<String>> {
             lines.push(["MEDIA", &chat.to_string(), &format!("d{number}"), &kind.to_string(), &width.to_string(), &height.to_string(), label].map(String::from).to_vec());
         }
     }
-    // Reactions to show: one person's on something I said, mine plus another's on something they said.
     lines.push(["REACTIONS", "0", "d1", "", "👍:1"].map(String::from).to_vec());
     lines.push(["REACTIONS", "0", "d0", "❤", "❤:2 😂:1"].map(String::from).to_vec());
     lines.push(["STARRED", "0", "d2", "1"].map(String::from).to_vec());
@@ -159,13 +144,11 @@ fn send(line: &[String]) {
     say(&line.iter().map(String::as_str).collect::<Vec<_>>());
 }
 
-/// Something the demo does later: a line for the ui, or something that happens to the call.
 enum Due {
     Line(Vec<String>),
     Call(Event),
 }
 
-/// How the pretend contacts react to a call from the ui.
 fn peer_reaction(name: &str) -> (Duration, Event) {
     match name {
         "Mãe" => (RING_FOR, Event::PeerAnswered),
@@ -180,9 +163,6 @@ fn play(out: Outcome) {
     }
 }
 
-/// Plays the demo until the ui goes away: shows the conversations, and for every message typed
-/// in the ui marks it read a moment later and answers. Calls go through the same state machine as
-/// the real connection will use; the contacts answer, are busy or ignore the call by name.
 pub fn run() {
     for line in opening_lines() {
         send(&line);
@@ -190,7 +170,6 @@ pub fn run() {
     let commands = commands();
     let mut calls = Calls::new();
     let mut extra_chats: Vec<String> = Vec::new();
-    // How many pages of older messages each conversation has given (the demo has two to give).
     let mut older_pages = [0u8; 64];
     let mut sent = 0;
     let mut book = ContactBook::new();
@@ -219,7 +198,6 @@ pub fn run() {
                 due.push((now + REPLY_AFTER - Duration::from_millis(1500), Due::Line(["PRESENCE", &chat.to_string(), "digitando…"].map(String::from).to_vec())));
                 due.push((now + REPLY_AFTER + Duration::from_millis(300), Due::Line(["PRESENCE", &chat.to_string(), "online"].map(String::from).to_vec())));
                 let reply = "Recebido! (resposta automática do modo de demonstração)";
-                // An answer to an answer quotes it back.
                 due.push((now + REPLY_AFTER, Due::Line(["MSG", &chat.to_string(), "0", "0", &clock(), &format!("r{sent}"), &quoted, reply].map(String::from).to_vec())));
             }
             Ok(Command::Dial { name }) => {
@@ -240,7 +218,6 @@ pub fn run() {
             }
             Ok(Command::Delete { chat, id }) => eprintln!("[demo] deleted {id} in chat {chat}"),
             Ok(Command::Thumb { chat, id }) => {
-                // A soft diagonal gradient, warm in one corner: a stand-in for the preview picture.
                 let (width, height) = (48usize, 36usize);
                 send(&["THUMB".to_string(), chat.to_string(), id.clone(), width.to_string(), height.to_string()]);
                 for row in 0..height {
@@ -260,7 +237,6 @@ pub fn run() {
                 let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |elapsed| elapsed.as_secs() as i64);
                 let page = older_pages.get_mut(chat).map_or(2, |pages| std::mem::replace(pages, pages.saturating_add(1)));
                 if page < 2 {
-                    // Newest first: each goes before the conversation's first message.
                     for n in (0..6).rev() {
                         let number = page as usize * 6 + n;
                         let outgoing = if number % 3 == 0 { "1" } else { "0" };
@@ -279,7 +255,6 @@ pub fn run() {
             Ok(Command::React { chat, id, emoji }) => eprintln!("[demo] reaction {emoji:?} on {id} in chat {chat}"),
             Ok(Command::OpenChat { name }) => {
                 let name = if name.is_empty() { "Você".to_string() } else { name };
-                // A contact without a conversation gets an empty one, after the eight that exist.
                 let id = CHATS.len() + extra_chats.iter().position(|known| *known == name).unwrap_or_else(|| {
                     extra_chats.push(name.clone());
                     extra_chats.len() - 1
@@ -289,7 +264,6 @@ pub fn run() {
             }
             Ok(command @ (Command::Answer | Command::Hangup)) => {
                 let event = if matches!(command, Command::Answer) { Event::Answer } else { Event::Hangup };
-                // Whatever the other side had scheduled for this call is moot once we act on it.
                 due.retain(|(_, item)| !matches!(item, Due::Call(Event::PeerAnswered | Event::PeerEnded(_) | Event::RingTimeout)));
                 play(calls.handle(event, &audio()));
             }
@@ -308,7 +282,6 @@ pub fn run() {
                     if ringing_in && out.reject_busy {
                         eprintln!("[demo] a call came in while another was going: turned away as busy");
                     } else if ringing_in {
-                        // Nobody answers: the caller gives up.
                         due.push((now + MISSED_AFTER, Due::Call(Event::PeerEnded(String::new()))));
                     }
                     play(out);
@@ -322,7 +295,6 @@ pub fn run() {
 mod tests {
     use super::*;
 
-    /// The ui stores these in fixed arrays; anything larger would be cut.
     const UI_MAX_CHATS: usize = 48;
     const UI_MAX_MESSAGES: usize = 384;
     const UI_NAME: usize = 40;

@@ -19,21 +19,15 @@ use zapzap_qr::Qr;
 const BAND_ROWS: usize = 4;
 const MAX_WIDTH: usize = 3840;
 static mut BAND: [u32; MAX_WIDTH * BAND_ROWS] = [0; MAX_WIDTH * BAND_ROWS];
-/// Kept out of the stack: it is zero-initialised, so its pages cost nothing until they are used.
-/// On its own, and all zeros, so it takes no room in the binary and only the pages in use take memory.
 static mut MESSAGES: [Message; MAX_MESSAGES] = [Message::EMPTY; MAX_MESSAGES];
 static mut CHAT: Chat = Chat::new(unsafe { &mut *core::ptr::addr_of_mut!(MESSAGES) });
 
 const STDIN: i32 = 0;
-/// Half a blink of the caret.
 const CARET_BLINK_MS: i32 = 530;
-/// Longest gap between clicks that still count as a double click.
 const MULTI_CLICK_MS: i64 = 450;
-/// Room for the longest text field (2048 bytes) and the fields before it.
 const LINE_CAPACITY: usize = 2560;
 const NOTICE_CAPACITY: usize = 128;
 
-/// The text box a drag that started in it is selecting in.
 #[derive(Clone, Copy)]
 enum Drag {
     Message,
@@ -87,20 +81,16 @@ unsafe extern "C" fn entry(stack: *const usize) -> ! {
     run(stack.add(argc + 2).cast())
 }
 
-/// Where Windows starts the program (see `/ENTRY` in `scripts/build-windows.sh`).
 #[cfg(windows)]
 #[no_mangle]
 unsafe extern "system" fn zapzap_entry() -> ! {
     run(core::ptr::null())
 }
 
-/// The mark the MSVC toolchain wants from a program that uses floating point.
 #[cfg(windows)]
 #[no_mangle]
 static _fltused: i32 = 0;
 
-// The stack probe MSVC code calls before a frame larger than a page: touch each page of the `rax` bytes
-// about to be taken, in order, so the guard page grows the stack. Keeps every register but the flags.
 #[cfg(windows)]
 core::arch::global_asm!(
     ".globl __chkstk",
@@ -132,45 +122,6 @@ fn text(bytes: &[u8]) -> Option<&str> {
     core::str::from_utf8(bytes).ok()
 }
 
-/// One line from the core process. Fields are separated by tabs and the last one is free text:
-///   `QR` payload                      a pairing code
-///   `NOTICE` text                     a message on an otherwise empty screen
-///   `RESET`                           forget every conversation and message
-///   `CHAT` id unread time name status define or update a conversation
-///   `PRESENCE` chat text              only the status line under the chat's name (online, typing...)
-///   `MSG` chat out read time id reply text  append a message (out and read are 0 or 1; id names it, reply is the id it answers, both may be empty)
-///   `PAST` chat out read time id reply text  an older message, put before the conversation's first (same fields as `MSG`)
-///   `MEDIA` chat id kind w h label   message `id` carries a photo (1), video (2), voice message (3), document (4) or sticker (5); label is a file name or a duration
-///   `THUMB` chat id w h, `THUMBROW` chat id y hex   the preview picture of a message, row by row (RGB565 little endian, hex); `THUMBFAIL` chat id when there is none
-///   `PASTEND` chat more               that is all for the last `OLDER`; more is 1 when older ones may still exist
-///   `REVOKED` chat id by_me           the message was deleted for everyone (by_me is 0 or 1)
-///   `EDITED` chat id text             a message now reads `text` (edited by its sender)
-///   `STARRED` chat id 1|0             a message was marked (1) or unmarked (0) as a favourite
-///   `REACTIONS` chat id mine counts    the reactions of a message: our emoji (or empty) and `emoji:count` pairs, most used first
-///   `SENT` chat id                    the connection gave this id to what we sent last in the chat
-///   `CALL` kind count time name      a recent call (kind 0 received, 1 missed, 2 outgoing)
-///   `STORY` segments unseen time name  a contact's status (its ring has `segments` parts, `unseen` of them new)
-///   `MYSTORY` time                    when my own status was posted
-///   `CHANNEL` unread time name preview  a followed channel
-///   `SUGGEST` verified followers name   a channel to follow (verified is 0 or 1)
-///   `SHOWCHAT` chat                   open that conversation (the answer to picking a contact without one)
-///   `CONTACTRESET`                    the contacts sent before are outdated (the core answers each `CONTACTS query` with this and the matches)
-///   `CONTACT` name                    a contact for the new-conversation panel, in alphabetical order
-///   `INCOMING` name                   someone calls us
-///   `CALLSTATE` active                the call we placed was answered
-///   `CALLSTATE` ended [reason]        the call is over; a reason (no answer, busy...) stays on screen for a moment
-///   `CALLSTATE` failed title body     the call could not be made: a message box explains
-///   `NEWCALL` kind count time name    a call that just ended, at the top of the recents
-///   `PROFILE` name                    the account name of the settings screen
-///   `FAVORITE` name                   a favourite contact of the calls screen
-///   `DELIVERED` chat                  the other side's phone got what we sent
-///   `READ` chat                       the other side read what we sent
-///   `OPEN`                            show the chat screen
-///   `WHO` chat id name                who wrote that message of a group
-///   `NOTIFY` chat                     a message just arrived there: call for attention unless it is in front of the user
-///   `FORGET` chat                     drop that conversation: its number is about to name another
-///   `SENDFAIL` chat                   what we sent last in the chat did not go out
-///   `STATUS` text                     a line of bad news, shown until the next key or click
 fn handle_line(line: &[u8], screen: &mut Screen, notice: &mut Notice, chat: &mut Chat) {
     let mut fields = line.splitn(2, |&b| b == b'\t');
     let (Some(command), rest) = (fields.next(), fields.next().unwrap_or(&[])) else { return };
@@ -398,8 +349,6 @@ fn handle_line(line: &[u8], screen: &mut Screen, notice: &mut Notice, chat: &mut
     }
 }
 
-/// The cursor for what a point of the window would do when clicked: the I-beam over text boxes, the hand
-/// over buttons and rows, the arrow elsewhere.
 fn cursor_over(hit: &Hit) -> Cursor {
     match hit {
         Hit::SearchBox(_) | Hit::MessageBox(_) | Hit::Find(FindHit::Box(_)) => Cursor::Text,
@@ -428,11 +377,9 @@ unsafe fn run(envp: *const *const u8) -> ! {
     let mut line_len = 0;
     let mut stdin_open = true;
     let mut dirty = false;
-    // When and where the last click was, and how many in a row it made.
     let mut last_click = (0i64, 0i32, 0i32, 0u8);
     let mut drag_in: Option<Drag> = None;
     loop {
-        // A running call redraws once a second for its clock.
         let ticking = chat.call_ticking();
         let blinking = matches!(screen, Screen::Chat) && chat.editing() && chat.window_focused;
         let timeout = if blinking { CARET_BLINK_MS } else if ticking { 1000 } else { -1 };
@@ -453,8 +400,6 @@ unsafe fn run(envp: *const *const u8) -> ! {
             let mut chunk = [0u8; 256];
             let count = sys::read_some(STDIN, &mut chunk);
             stdin_open = count > 0;
-            // The core is gone: say so instead of letting messages be typed into nothing. A screen that
-            // already explains why stays.
             if !stdin_open && !matches!(screen, Screen::Notice) {
                 notice.set("O ZapZap perdeu o motor. Feche a janela e abra de novo.".as_bytes());
                 screen = Screen::Notice;
@@ -470,7 +415,6 @@ unsafe fn run(envp: *const *const u8) -> ! {
                 }
                 if line_len < LINE_CAPACITY {
                     match line[..line_len].strip_prefix(b"NOTIFY\t") {
-                        // Needs the window, unlike the other lines.
                         Some(rest) => {
                             if number(rest).is_some_and(|id| chat.notify(id)) {
                                 window.alert();
@@ -505,7 +449,6 @@ unsafe fn run(envp: *const *const u8) -> ! {
                     dirty = true;
                 }
                 Event::Motion { x, y, pressed } => {
-                    // Holding the button down after a click in a text box selects as the pointer moves.
                     match (pressed, drag_in) {
                         (true, Some(target)) if on_chat => {
                             match target {
@@ -518,7 +461,6 @@ unsafe fn run(envp: *const *const u8) -> ! {
                         (false, Some(_)) => drag_in = None,
                         _ => {}
                     }
-                    // The reaction button follows the pointer over the messages.
                     let hover = if on_chat && chat.open && chat.tab == Tab::Chats && x >= sidebar_width(width as i32) && !chat.forward_open && !chat.dialog_open && !view::over_info(chat, x, width as i32) {
                         view::hover_at(chat, x, y, width as i32)
                     } else {
@@ -528,7 +470,6 @@ unsafe fn run(envp: *const *const u8) -> ! {
                         chat.hover = hover;
                         dirty = true;
                     }
-                    // The text cursor over the text boxes, the arrow anywhere else.
                     let cursor = if !on_chat {
                         Cursor::Arrow
                     } else if chat.dialog_open {
@@ -539,7 +480,6 @@ unsafe fn run(envp: *const *const u8) -> ! {
                     window.show_cursor(cursor);
                 }
                 Event::RightClick { x, y } if on_chat => {
-                    // The pop-up over the message under the pointer (Reply, Copy); a right click elsewhere closes it.
                     chat.message_menu = if chat.open && chat.tab == Tab::Chats && x >= sidebar_width(width as i32) && !view::over_info(chat, x, width as i32) {
                         view::message_at(chat, x, y, width as i32).map(|index| (index, x, y))
                     } else {
@@ -589,7 +529,6 @@ unsafe fn run(envp: *const *const u8) -> ! {
                     dirty = true;
                 }
                 Event::Click { x, y } if on_chat => {
-                    // Clicks close together in time and place count as a double or triple click.
                     let now = sys::monotonic_ms();
                     let (at, last_x, last_y, before) = last_click;
                     let clicks = if now - at <= MULTI_CLICK_MS && (x - last_x).abs() <= 4 && (y - last_y).abs() <= 4 { (before + 1).min(3) } else { 1 };
@@ -709,7 +648,6 @@ unsafe fn run(envp: *const *const u8) -> ! {
                             }
                         }
                     }
-                    // Any click closes the pop-up over a message, after what it chose has been done.
                     if !keep_menu {
                         chat.message_menu = None;
                     }

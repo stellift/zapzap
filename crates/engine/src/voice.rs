@@ -1,16 +1,9 @@
-//! The sound of a call: the microphone and the speaker, through the PulseAudio tools (which PipeWire
-//! provides too) reading and writing raw 16 kHz mono samples. No audio library is linked.
-//! There is no echo cancellation: headphones are best.
-
 use std::io::{Read, Write};
 use std::process::{Child, Command, Stdio};
 
-/// 60 ms at 16 kHz, the frame a call takes.
 const FRAME_SAMPLES: usize = 960;
-/// Frames that may wait before new ones are dropped: late sound is worse than a gap.
 const QUEUE: usize = 3;
 
-/// The two programs of a call, ended when this is dropped.
 pub struct Devices {
     recorder: Child,
     player: Child,
@@ -36,8 +29,6 @@ fn start(program: &str) -> std::io::Result<Child> {
     command.spawn()
 }
 
-/// Opens both devices: what the microphone hears comes out of the receiver, what goes into the sender
-/// is played.
 pub fn open() -> std::io::Result<(Devices, async_channel::Receiver<Vec<i16>>, async_channel::Sender<Vec<i16>>)> {
     let mut recorder = start("parec")?;
     let mut player = match start("pacat") {

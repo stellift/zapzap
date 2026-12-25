@@ -1,7 +1,5 @@
 name: Release
 
-# Pushing a tag such as v0.1.0 builds every platform and attaches the results to a GitHub release.
-
 on:
   push:
     tags: ["v*"]
@@ -36,5 +34,4 @@ jobs:
         with:
           files: release/*
           generate_release_notes: true
-          # A tag with a suffix, such as v0.1.0-beta, is a pre-release.
           prerelease: ${{ contains(github.ref_name, '-') }}

@@ -1,5 +1,3 @@
-//! X11 spoken directly over the Unix socket, with no libc and no heap.
-
 use super::sys::{self, die, SockAddrUn};
 use super::{Cursor, EditKey, Event, Key};
 
@@ -41,7 +39,6 @@ const MASK_KEY_PRESS: u32 = 0x1;
 const MASK_BUTTON_PRESS: u32 = 0x4;
 const MASK_POINTER_MOTION: u32 = 0x40;
 const CW_CURSOR: u32 = 0x4000;
-/// Glyphs of the standard `cursor` font: the arrow and the text (I-beam) cursor.
 const GLYPH_ARROW: u16 = 68;
 const GLYPH_TEXT_BEAM: u16 = 152;
 const GLYPH_HAND: u16 = 60;
@@ -56,7 +53,6 @@ const AUTH_NAME: &[u8] = b"MIT-MAGIC-COOKIE-1";
 const SOCKET_DIR: &[u8] = b"/tmp/.X11-unix/X";
 const SETUP_KEPT_BYTES: usize = 512;
 
-/// Fixed-capacity byte buffer for building requests without a heap.
 struct Buf<const N: usize> {
     bytes: [u8; N],
     len: usize,
@@ -100,21 +96,16 @@ pub struct Window {
     max_request_bytes: usize,
     delete_atom: u32,
     hints_atom: u32,
-    /// Four keysyms per keycode: plain, shifted, and the same two with AltGr.
     keymap: [[u16; 4]; 256],
     atoms: Atoms,
-    /// The arrow and the text cursor, and which one the window shows.
     cursors: [u32; 3],
     shown_cursor: Cursor,
-    /// What this window put on the clipboard, served to whoever asks while it owns the selection.
     copied: [u8; CLIPBOARD_BYTES],
     copied_len: usize,
-    /// What arrived from the clipboard after `request_paste`.
     pasted: [u8; CLIPBOARD_BYTES],
     pasted_len: usize,
 }
 
-/// The clipboard holds at most a message's worth of text.
 const CLIPBOARD_BYTES: usize = 2048;
 
 #[derive(Default, Clone, Copy)]
@@ -122,13 +113,10 @@ struct Atoms {
     clipboard: u32,
     utf8_string: u32,
     targets: u32,
-    /// The property the pasted text is delivered on.
     paste: u32,
 }
 
 impl Window {
-    /// # Safety
-    /// `envp` must be the environment block the kernel passed at process start.
     pub unsafe fn new(envp: *const *const u8, title: &[u8], width: u32, height: u32) -> Self {
         let display = sys::env(envp, b"DISPLAY").unwrap_or_else(|| die("DISPLAY is not set\n"));
         let colon = display.iter().rposition(|&b| b == b':').unwrap_or_else(|| die("bad DISPLAY\n"));
@@ -170,7 +158,6 @@ impl Window {
         };
 
         let mut body = Buf::<64>::new();
-        // ZAPZAP_POSITION=x,y opens the window there (used to keep test windows on the second monitor).
         let (at_x, at_y) = sys::env(envp, b"ZAPZAP_POSITION").and_then(parse_position).unwrap_or((0, 0));
         body.u32(window.id).u32(setup.root).u16(at_x as u16).u16(at_y as u16).u16(width as u16).u16(height as u16);
         body.u16(0).u16(1).u32(0).u32(CW_BACK_PIXEL | CW_EVENT_MASK).u32(0x0c1317);
@@ -180,9 +167,8 @@ impl Window {
         window.change_property(ATOM_WM_NAME, ATOM_STRING, 8, title.len() as u32, title);
         window.change_property(protocols_atom, ATOM_ATOM, 32, 1, &window.delete_atom.to_le_bytes());
         if sys::env(envp, b"ZAPZAP_POSITION").is_some() {
-            // WM_NORMAL_HINTS with the user-specified position and size, so the window manager keeps them.
             let mut hints = [0u8; 72];
-            hints[..4].copy_from_slice(&3u32.to_le_bytes()); // USPosition | USSize
+            hints[..4].copy_from_slice(&3u32.to_le_bytes());
             for (index, value) in [at_x, at_y, width as i32, height as i32].into_iter().enumerate() {
                 hints[4 + index * 4..8 + index * 4].copy_from_slice(&value.to_le_bytes());
             }
@@ -211,8 +197,6 @@ impl Window {
                 0 => die("X11 protocol error\n"),
                 EV_EXPOSE if u16_at(&ev, 16) == 0 => return Event::Redraw,
                 EV_KEY_PRESS => return Event::Key(self.key(ev[1], u16_at(&ev, 28))),
-                // Only real changes of the keyboard focus: not grabs, and not focus moving between this
-                // window and its own children or the pointer (details 2, 5, 6, 7).
                 EV_MOTION_NOTIFY => return Event::Motion { x: i16_at(&ev, 24) as i32, y: i16_at(&ev, 26) as i32, pressed: u16_at(&ev, 28) & 0x100 != 0 },
                 EV_FOCUS_IN | EV_FOCUS_OUT if ev[8] == 0 && matches!(ev[1], 0 | 1 | 3 | 4) => {
                     let focused = ev[0] & 0x7f == EV_FOCUS_IN;
@@ -244,17 +228,14 @@ impl Window {
         }
     }
 
-    /// Asks the window manager to draw attention to the window (the urgency hint), until it gets focus.
     pub fn alert(&mut self) {
         self.set_hints(true);
     }
 
-    /// `WM_HINTS`: the input hint (without it a window manager may never give this window the keyboard
-    /// focus) and, when asked, the urgency one.
     fn set_hints(&mut self, urgent: bool) {
         let mut hints = [0u8; 36];
         hints[..4].copy_from_slice(&(1u32 | if urgent { 256 } else { 0 }).to_le_bytes());
-        hints[4..8].copy_from_slice(&1u32.to_le_bytes()); // input: true
+        hints[4..8].copy_from_slice(&1u32.to_le_bytes());
         self.change_property(self.hints_atom, self.hints_atom, 32, 9, &hints);
     }
 
@@ -279,8 +260,6 @@ impl Window {
         sys::write_all_pair(self.fd, header.as_slice(), data);
     }
 
-    /// Asks the server which keysyms each keycode produces. Done before the window is mapped, so
-    /// the reply cannot be mixed up with an event.
     fn load_keymap(&mut self, min_keycode: u8, max_keycode: u8) {
         let count = max_keycode as usize - min_keycode as usize + 1;
         let mut body = Buf::<4>::new();
@@ -319,7 +298,6 @@ impl Window {
             0 => symbols[base],
             keysym => keysym,
         };
-        // Ctrl and a letter is a command, whatever the case or layout level: the plain letter names it.
         if ctrl && matches!(symbols[0], 0x61..=0x7a) {
             return Key::Ctrl(symbols[0] as u8 as char, shift);
         }
@@ -349,7 +327,6 @@ impl Window {
         }
     }
 
-    /// Creates the two cursors from the standard cursor font (black with a white outline).
     fn make_cursors(&mut self, font: u32) {
         let mut body = Buf::<16>::new();
         body.u32(font).u16(6).u16(0).padded(b"cursor");
@@ -362,7 +339,6 @@ impl Window {
         }
     }
 
-    /// Shows `cursor` over the window (nothing is sent when it already shows).
     pub fn show_cursor(&mut self, cursor: Cursor) {
         if cursor != self.shown_cursor {
             self.apply_cursor(cursor);
@@ -376,7 +352,6 @@ impl Window {
         self.request(OP_CHANGE_WINDOW_ATTRIBUTES, 0, body.as_slice());
     }
 
-    /// Puts `text` (cut to fit) on the clipboard: this window becomes its owner and answers requests.
     pub fn copy(&mut self, text: &str) {
         let mut len = text.len().min(CLIPBOARD_BYTES);
         while !text.is_char_boundary(len) {
@@ -389,24 +364,20 @@ impl Window {
         self.request(OP_SET_SELECTION_OWNER, 0, body.as_slice());
     }
 
-    /// Asks the clipboard owner for its text; `Event::Paste` follows when it arrives.
     pub fn request_paste(&mut self) {
         let mut body = Buf::<20>::new();
         body.u32(self.id).u32(self.atoms.clipboard).u32(self.atoms.utf8_string).u32(self.atoms.paste).u32(0);
         self.request(OP_CONVERT_SELECTION, 0, body.as_slice());
     }
 
-    /// The text that arrived after `request_paste`.
     pub fn pasted(&self) -> &str {
         core::str::from_utf8(&self.pasted[..self.pasted_len]).unwrap_or("")
     }
 
-    /// Reads the delivered property (and deletes it); false when it is empty or not text we can take.
     fn read_paste(&mut self) -> bool {
         let mut body = Buf::<24>::new();
         body.u32(self.id).u32(self.atoms.paste).u32(self.atoms.utf8_string).u32(0).u32((CLIPBOARD_BYTES / 4) as u32);
         self.request(OP_GET_PROPERTY, 1, body.as_slice());
-        // The reply is the next thing that is not an event; events seen on the way are dropped.
         let mut head = [0u8; 32];
         loop {
             sys::read_exact(self.fd, &mut head);
@@ -435,7 +406,6 @@ impl Window {
         bytes > 0
     }
 
-    /// Another client wants the text we copied: send it as a property and tell them.
     fn serve_selection_request(&mut self, ev: &[u8; 32]) {
         let (time, requestor, selection, target, property) = (u32_at(ev, 4), u32_at(ev, 12), u32_at(ev, 16), u32_at(ev, 20), u32_at(ev, 24));
         let property = if property == 0 { target } else { property };
@@ -457,7 +427,6 @@ impl Window {
                 served = true;
             }
         }
-        // SelectionNotify to the requestor: `property` when served, None (0) when refused.
         let mut notify = Buf::<32>::new();
         notify.put(&[EV_SELECTION_NOTIFY, 0]).u16(0).u32(time).u32(requestor).u32(selection).u32(target).u32(if served { property } else { 0 });
         notify.put(&[0; 8]);
@@ -515,7 +484,6 @@ fn handshake(fd: i32, cookie: Option<&[u8; COOKIE_BYTES]>) -> Setup {
     }
     sys::write_all(fd, req.as_slice());
 
-    // The reply can be tens of KiB (every visual the server has); keep the head, drain the rest.
     let mut reply = [0u8; 8 + SETUP_KEPT_BYTES];
     sys::read_exact(fd, &mut reply[..8]);
     let status = reply[0];
@@ -549,7 +517,6 @@ fn handshake(fd: i32, cookie: Option<&[u8; COOKIE_BYTES]>) -> Setup {
     }
 }
 
-/// Finds the MIT-MAGIC-COOKIE-1 entry for this display in the Xauthority file (first 4 KiB only).
 unsafe fn read_cookie(envp: *const *const u8, display: &[u8]) -> Option<[u8; COOKIE_BYTES]> {
     let mut path = [0u8; 256];
     let path_len = match sys::env(envp, b"XAUTHORITY") {
@@ -590,7 +557,6 @@ unsafe fn read_cookie(envp: *const *const u8, display: &[u8]) -> Option<[u8; COO
     None
 }
 
-/// `x,y` as two whole numbers.
 fn parse_position(text: &[u8]) -> Option<(i32, i32)> {
     let comma = text.iter().position(|&b| b == b',')?;
     let number = |digits: &[u8]| digits.iter().try_fold(0i32, |total, &digit| digit.is_ascii_digit().then(|| total * 10 + (digit - b'0') as i32));

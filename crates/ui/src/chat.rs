@@ -1,6 +1,3 @@
-//! What the chat screen knows: the conversations, their messages, the two text fields and the
-//! scroll offsets. All in fixed-size arrays; nothing here allocates.
-
 use crate::font;
 use crate::platform::{sys, EditKey, Key};
 
@@ -10,8 +7,6 @@ const TEXT_POOL: usize = 48 * 1024;
 static mut TEXTS: [u8; TEXT_POOL] = [0; TEXT_POOL];
 static mut DRAFTS: [[u8; MESSAGE_CAPACITY]; MAX_CHATS] = [[0; MESSAGE_CAPACITY]; MAX_CHATS];
 const FIND_CAPACITY: usize = 48;
-/// WhatsApp's message ids are shorter than this; a longer one is cut.
-/// Sends `head`, the two-digit number of `chat` and `tail` to the core.
 fn write_command(head: &[u8], chat: usize, tail: &[u8]) {
     let mut line = [0u8; 32];
     let mut at = 0;
@@ -22,45 +17,32 @@ fn write_command(head: &[u8], chat: usize, tail: &[u8]) {
     sys::write_all(1, &line[..at]);
 }
 
-/// Kinds of emoji a message shows in its reaction pill.
 pub const TALLY: usize = 3;
-/// Kinds of what a message carries, as the `MEDIA` line numbers them.
 pub const MEDIA_IMAGE: u8 = 1;
 pub const MEDIA_VIDEO: u8 = 2;
 pub const MEDIA_AUDIO: u8 = 3;
 pub const MEDIA_DOCUMENT: u8 = 4;
 pub const MEDIA_STICKER: u8 = 5;
-/// Width of a photo's box, and the bounds of its height; voice and document boxes have fixed sizes.
 const MEDIA_W: i32 = 240;
 const MEDIA_MIN_H: i32 = 90;
 const MEDIA_MAX_H: i32 = 300;
 const AUDIO_H: i32 = 44;
 const DOCUMENT_H: i32 = 60;
-/// Space between a message's box and its text.
 pub const BLOCK_GAP: i32 = 4;
-/// Preview pictures kept at a time, each at most this many pixels on a side.
 pub const THUMB_SLOTS: usize = 6;
 pub const THUMB_SIDE: usize = 48;
 
-/// Height of a row of the favourite messages panel.
 pub const STARRED_ROW_H: i32 = 76;
 pub const ID_CAPACITY: usize = 32;
-/// Height a quoted message adds to a bubble.
 pub const QUOTE_H: i32 = 44;
-/// The row a group message has for the name of who wrote it.
 pub const AUTHOR_H: i32 = 18;
-/// Height of the bar over the footer while a reply is being written.
 pub const REPLY_BAR_H: i32 = 60;
-/// Room a bubble needs under it for its reactions pill.
 pub const REACTION_H: i32 = 14;
-/// The list of conversations to forward to: row height and the visible height of the list.
 pub const FORWARD_ROW_H: i32 = 56;
 pub const FORWARD_LIST_H: i32 = 336;
-/// The emoji offered to react with.
 pub const QUICK_REACTIONS: [char; 6] = ['👍', '❤', '😂', '😮', '😢', '🙏'];
 const HISTORY_RANK: u32 = 1_000_000;
 const LIVE_RANK: u32 = 2_000_000;
-/// The same as the core's `FIELD_CAPACITY`.
 const MESSAGE_CAPACITY: usize = 2048;
 const SEARCH_CAPACITY: usize = 48;
 const NAME_CAPACITY: usize = 40;
@@ -75,23 +57,19 @@ pub const MAX_SUGGESTIONS: usize = 6;
 pub const MAX_CONTACTS: usize = 40;
 const TEXT_CAPACITY: usize = 96;
 
-// Geometry shared by the layout here and the drawing in view.rs.
 pub const RAIL_W: i32 = 64;
 pub const HEADER_H: i32 = 64;
 pub const ROW_H: i32 = 72;
 pub const INPUT_H: i32 = 64;
-/// Below the header, the search box and the filter chips.
 pub const LIST_TOP: i32 = 162;
 const LIST_SCROLL_STEP: i32 = 36;
 const CONVERSATION_SCROLL_STEP: i32 = 60;
 
-// The emoji picker: a grid of cells over the conversation, scrolled a row at a time.
 pub const PICKER_COLS: usize = 8;
 pub const PICKER_ROWS: usize = 6;
 pub const PICKER_CELL: i32 = 34;
 pub const PICKER_PAD: i32 = 8;
 
-/// Message text, as WhatsApp Web sets it (14.2 px in the page, from memory, rounded here).
 pub const BODY: u16 = 14;
 pub const META: u16 = 12;
 pub const LINE_HEIGHT: i32 = 19;
@@ -100,36 +78,25 @@ pub const BUBBLE_PAD_Y: i32 = 8;
 const META_ROW: i32 = 15;
 const META_GAP: i32 = 8;
 pub const TICKS_WIDTH: i32 = 18;
-/// Room above the first bubble for the date chip.
 pub const CONVERSATION_TOP: i32 = 52;
 const CONVERSATION_BOTTOM: i32 = 16;
-/// The row a day chip takes above the first message of a day (chip 26 px high, 14 above and 12 below).
 pub const DAY_CHIP_ROW: i32 = 38;
 const SAME_SENDER_GAP: i32 = 3;
 const OTHER_SENDER_GAP: i32 = 12;
-/// Brazil is one time zone for practical purposes: Brasilia time, UTC-3, no daylight saving.
 const BRASILIA_OFFSET_SECONDS: i64 = -3 * 3600;
 
-// The calls list: a header, the favourites, a header, the recent calls; all scroll together.
-/// Where the content of the calls list starts when it is not scrolled.
 pub const CALLS_TOP: i32 = 119;
 pub const CALLS_ROW_H: i32 = 76;
 pub const FAVORITES_HEADER_H: i32 = 56;
 pub const RECENTS_HEADER_H: i32 = 61;
-/// Below the header and the search box; nothing of the list shows above this.
 pub const CALLS_VIEW_TOP: i32 = 107;
 
-/// The screens of the icon rail.
-/// Where a voice call stands.
 #[derive(Clone, Copy, PartialEq)]
 pub enum CallPhase {
     Idle,
-    /// Someone is calling us.
     Incoming,
-    /// We are calling and the other side has not picked up.
     Ringing,
     Active,
-    /// Over: the screen stays a moment with the reason (no answer, busy, declined) before it closes.
     Ended,
 }
 
@@ -142,15 +109,12 @@ pub enum Tab {
     Settings,
 }
 
-// The status screen: no search box, the list starts under the header.
 pub const STATUS_LABEL_H: i32 = 72;
 pub const STATUS_ROW_H: i32 = 72;
-// The channels screen.
 pub const CHANNEL_ROW_H: i32 = 76;
 pub const SUGGESTIONS_HEADER_H: i32 = 43;
 pub const SUGGESTION_ROW_H: i32 = 72;
 pub const DISCOVER_BAR_H: i32 = 70;
-// The settings screen: the profile photo, then one row per entry.
 pub const SETTINGS_PHOTO_TOP: i32 = 180;
 pub const SETTINGS_ROWS_TOP: i32 = 363;
 pub const SETTINGS_ROW_H: i32 = 68;
@@ -165,8 +129,6 @@ pub const SETTINGS_ENTRIES: [(&str, &str); 7] = [
     ("Ajuda e feedback", "Central de Ajuda, fale conosco, Política de Privacidade"),
 ];
 
-/// A line of one of the list screens: a name, a second line of text, a time, and two numbers whose
-/// meaning belongs to the screen (segments and unseen for a status, unread for a channel).
 pub struct Item {
     pub first: u16,
     pub second: u16,
@@ -212,7 +174,6 @@ impl Item {
     }
 }
 
-/// The rows of the status screen, in drawing order.
 #[derive(Clone, Copy)]
 pub enum StatusItem {
     Mine,
@@ -221,31 +182,24 @@ pub enum StatusItem {
     Story(usize),
 }
 
-// The new-conversation panel: three actions, the account itself, then the contacts by initial.
 pub const NEW_CHAT_TOP: i32 = 122;
 pub const NEW_CHAT_ACTION_H: i32 = 64;
 pub const NEW_CHAT_ROW_H: i32 = 72;
 pub const NEW_CHAT_SELF_TOP: i32 = 323;
-/// The name of the conversation with ourselves.
 pub const SELF_CHAT: &str = "Você";
 pub const NEW_CHAT_ACTIONS: [&str; 3] = ["Novo grupo", "Novo contato", "Nova comunidade"];
 
-/// The rows of the new-conversation panel, in drawing order.
 #[derive(Clone, Copy)]
 pub enum ContactsItem {
     Action(usize),
     Myself,
     Letter(char),
     Contact(usize),
-    /// The number typed in the search box, as a conversation to start.
     Number,
 }
 
-/// The most digits a phone number can have (E.164).
 pub const PHONE_DIGITS: usize = 15;
 
-/// The digits of `text` when it reads as a phone number (digits, an optional plus, spaces, dashes and
-/// parentheses, at least eight digits); how many were written into `digits`.
 pub fn phone_digits(text: &str, digits: &mut [u8; PHONE_DIGITS]) -> Option<usize> {
     let mut count = 0;
     for (index, c) in text.chars().enumerate() {
@@ -262,7 +216,6 @@ pub fn phone_digits(text: &str, digits: &mut [u8; PHONE_DIGITS]) -> Option<usize
     (count >= 8).then_some(count)
 }
 
-/// The letter a contact is filed under: its initial without accent, or `#`.
 pub fn initial_of(name: &str) -> char {
     match name.chars().next().map(fold) {
         Some(c) if c.is_ascii_lowercase() => c.to_ascii_uppercase(),
@@ -270,7 +223,6 @@ pub fn initial_of(name: &str) -> char {
     }
 }
 
-/// The rows of the channels screen, in drawing order.
 #[derive(Clone, Copy)]
 pub enum ChannelsItem {
     Followed(usize),
@@ -286,7 +238,6 @@ pub enum CallKind {
     Outgoing,
 }
 
-/// One row of the calls screen, in the order it is drawn.
 #[derive(Clone, Copy)]
 pub enum CallsItem {
     FavoritesHeader,
@@ -295,7 +246,6 @@ pub enum CallsItem {
     Recent(usize),
 }
 
-/// Text copied into a fixed array, cut at a character boundary if it does not fit.
 fn store<const N: usize>(destination: &mut [u8; N], length: &mut u8, text: &str) {
     let mut end = text.len().min(N);
     while !text.is_char_boundary(end) {
@@ -305,11 +255,8 @@ fn store<const N: usize>(destination: &mut [u8; N], length: &mut u8, text: &str)
     *length = end as u8;
 }
 
-/// One entry of the conversation list, as the core described it.
 pub struct Conversation {
     used: bool,
-    /// Where it sits in the list: higher is nearer the top. Conversations that come with the history
-    /// keep the order they arrived in; any activity after that puts one on top.
     rank: u32,
     pub unread: u8,
     name: [u8; NAME_CAPACITY],
@@ -318,9 +265,7 @@ pub struct Conversation {
     status_len: u8,
     time: [u8; TIME_CAPACITY],
     time_len: u8,
-    /// What was being typed when the user left this conversation; the open one keeps it in `Chat::draft`.
     draft_len: u16,
-    /// Notifications are off for it.
     pub silenced: bool,
 }
 
@@ -341,7 +286,6 @@ impl Conversation {
     }
 }
 
-/// A recent call, or (with `kind` unused) a favourite contact.
 pub struct Call {
     pub kind: CallKind,
     pub count: u8,
@@ -363,8 +307,6 @@ impl Call {
     }
 }
 
-/// A text box with a fixed capacity; typing past it is ignored. It has a caret, and a selection when
-/// the anchor is somewhere else than the caret. Positions are byte offsets on character boundaries.
 pub struct Field<const N: usize> {
     bytes: [u8; N],
     len: usize,
@@ -372,7 +314,6 @@ pub struct Field<const N: usize> {
     anchor: usize,
 }
 
-/// A character that belongs to a word for the purposes of moving and deleting by word.
 fn is_word(c: char) -> bool {
     c.is_alphanumeric() || c == '_'
 }
@@ -390,7 +331,6 @@ impl<const N: usize> Field<N> {
         self.cursor
     }
 
-    /// The selected range (start, end); empty when nothing is selected.
     pub fn selection(&self) -> (usize, usize) {
         (self.cursor.min(self.anchor), self.cursor.max(self.anchor))
     }
@@ -400,7 +340,6 @@ impl<const N: usize> Field<N> {
         &self.text()[start..end]
     }
 
-    /// Replaces the whole content with `text` (cut to fit), the caret at its end.
     fn set(&mut self, text: &[u8]) {
         let mut len = text.len().min(N);
         while len > 0 && len < text.len() && text[len] & 0xc0 == 0x80 {
@@ -432,7 +371,6 @@ impl<const N: usize> Field<N> {
         at
     }
 
-    /// Start of the word before `at`: skips spaces and punctuation, then the word itself.
     fn word_before(&self, at: usize) -> usize {
         let text = self.text();
         let mut start = at;
@@ -450,7 +388,6 @@ impl<const N: usize> Field<N> {
         start
     }
 
-    /// End of the word after `at`.
     fn word_after(&self, at: usize) -> usize {
         let text = self.text();
         let mut end = at;
@@ -468,7 +405,6 @@ impl<const N: usize> Field<N> {
         end
     }
 
-    /// Removes `start..end`; the caret lands at `start`.
     fn remove(&mut self, start: usize, end: usize) {
         self.bytes.copy_within(end..self.len, start);
         self.len -= end - start;
@@ -485,7 +421,6 @@ impl<const N: usize> Field<N> {
         true
     }
 
-    /// Types `c` at the caret, over the selection if there is one.
     fn push(&mut self, c: char) {
         let mut utf8 = [0u8; 4];
         self.insert_bytes(c.encode_utf8(&mut utf8).as_bytes());
@@ -502,7 +437,6 @@ impl<const N: usize> Field<N> {
         }
     }
 
-    /// Backspace: the selection, else the character before the caret.
     fn pop(&mut self) {
         if !self.remove_selection() && self.cursor > 0 {
             self.remove(self.previous_boundary(self.cursor), self.cursor);
@@ -539,7 +473,6 @@ impl<const N: usize> Field<N> {
         }
     }
 
-    /// Moves the caret; with `extend` the anchor stays and the selection grows, else it collapses.
     pub fn move_to(&mut self, at: usize, extend: bool) {
         self.cursor = at.min(self.len);
         if !extend {
@@ -547,7 +480,6 @@ impl<const N: usize> Field<N> {
         }
     }
 
-    /// Selects the run of like characters around `at`: a word, a stretch of spaces, or of punctuation.
     fn select_word(&mut self, at: usize) {
         let text = self.text();
         let class = |c: char| if is_word(c) { 0 } else if c.is_whitespace() { 1 } else { 2 };
@@ -556,7 +488,6 @@ impl<const N: usize> Field<N> {
         let kind = class(reference);
         let start = text[..at].char_indices().rev().take_while(|&(_, c)| class(c) == kind).last().map_or(at, |(index, _)| index);
         let end = text[at..].char_indices().find(|&(_, c)| class(c) != kind).map_or(self.len, |(index, _)| at + index);
-        // At the very end of the text the run before `at` is the one selected, and `end` is `at`.
         self.anchor = start;
         self.cursor = end;
     }
@@ -573,7 +504,6 @@ impl<const N: usize> Field<N> {
     }
 }
 
-/// How many editing steps Ctrl+Z goes back through.
 const UNDO_DEPTH: usize = 6;
 
 const STRINGS: usize = 128;
@@ -591,7 +521,6 @@ static mut THUMBS: [[u16; THUMB_SIDE * THUMB_SIDE]; THUMB_SLOTS] = [[0; THUMB_SI
 static mut UNDO: [Snap; UNDO_DEPTH] = [Snap::EMPTY; UNDO_DEPTH];
 static mut REDO: [Snap; UNDO_DEPTH] = [Snap::EMPTY; UNDO_DEPTH];
 
-/// The message box at one moment: what Ctrl+Z and Ctrl+Shift+Z go between.
 #[derive(Clone, Copy)]
 struct Snap {
     bytes: [u8; MESSAGE_CAPACITY],
@@ -604,15 +533,12 @@ impl Snap {
     const EMPTY: Snap = Snap { bytes: [0; MESSAGE_CAPACITY], len: 0, cursor: 0, anchor: 0 };
 }
 
-/// What the last edit of the message box was, to group typing into one undo step.
 #[derive(Clone, Copy, PartialEq)]
 enum Change {
-    /// Typing letters in a row: one step until something else happens or a space ends the word.
     Type,
     Other,
 }
 
-/// What the editing keys do to a text box.
 #[derive(Clone, Copy)]
 enum Edit {
     Left { word: bool, extend: bool },
@@ -651,13 +577,11 @@ fn apply_edit<const N: usize>(field: &mut Field<N>, edit: Edit) {
     }
 }
 
-/// How far a message we sent has got: one grey tick, two grey ticks, two blue ticks.
 #[derive(Clone, Copy, PartialEq)]
 pub enum Delivery {
     Sent,
     Delivered,
     Read,
-    /// It did not go out: no tick.
     Failed,
 }
 
@@ -667,35 +591,25 @@ pub struct Message {
     pub delivery: Delivery,
     time: [u8; 5],
     len: u16,
-    /// Height of the bubble at the current window width; see `Chat::resize`.
     height: u16,
     start: u32,
     width: u16,
     time_inline: bool,
-    /// The connection's id for the message (empty until it is known), and the id of the message it answers.
     id: [u8; ID_CAPACITY],
     id_len: u8,
     reply: [u8; ID_CAPACITY],
     reply_len: u8,
-    /// The emoji put on it, most used first, with how many people used each (0: no emoji), shown as a small pill
-    /// under the bubble; `mine` is the one we put.
     pub tally: [u32; TALLY],
     pub counts: [u8; TALLY],
     pub mine: u32,
-    /// Taken back by its sender: the text says so and nothing can be done with it.
     pub deleted: bool,
-    /// Marked as a favourite: a small star before the time.
     pub starred: bool,
-    /// The calendar day it was sent, in days since 1970-01-01 (Brasilia time).
     pub day: u16,
-    /// What it carries besides text (`MEDIA_*`), the picture's size, and a short label (a file name or a duration).
     pub kind: u8,
     media_w: u16,
     media_h: u16,
     label: u8,
-    /// Who wrote it, in a group.
     author: u8,
-    /// The preview picture: 0 not asked for, 1 asked, 2 in `slot` of the pool, 3 there is none.
     pub thumb: u8,
     slot: u8,
 }
@@ -716,7 +630,6 @@ impl Message {
         interned(self.label)
     }
 
-    /// The size of the box that shows what the message carries: (width, height), (0, 0) for none.
     pub fn block(&self) -> (i32, i32) {
         match self.kind {
             MEDIA_IMAGE | MEDIA_VIDEO | MEDIA_STICKER => {
@@ -730,7 +643,6 @@ impl Message {
         }
     }
 
-    /// What the conversation list shows for a message without text.
     pub fn kind_word(&self) -> &'static str {
         match self.kind {
             MEDIA_IMAGE => "Foto",
@@ -742,7 +654,6 @@ impl Message {
         }
     }
 
-    /// Takes our emoji out of the tally.
     fn take_back_mine(&mut self) {
         if let Some(slot) = self.tally.iter().position(|&code| code != 0 && code == self.mine) {
             self.counts[slot] = self.counts[slot].saturating_sub(1);
@@ -756,7 +667,6 @@ impl Message {
         self.mine = 0;
     }
 
-    /// Puts our emoji in the tally (a new one takes the last place when the pill is full).
     fn add_mine(&mut self, code: u32) {
         self.mine = code;
         let slot = self.tally.iter().position(|&emoji| emoji == code || emoji == 0).unwrap_or(TALLY - 1);
@@ -780,7 +690,6 @@ impl Message {
     }
 }
 
-/// `id` cut to fit `ID_CAPACITY` (ids are ASCII).
 fn store_id(destination: &mut [u8; ID_CAPACITY], length: &mut u8, id: &str) {
     let len = id.len().min(ID_CAPACITY);
     destination[..len].copy_from_slice(&id.as_bytes()[..len]);
@@ -791,88 +700,58 @@ fn store_id(destination: &mut [u8; ID_CAPACITY], length: &mut u8, id: &str) {
 pub enum Focus {
     Message,
     Search,
-    /// The bar that looks for text in the open conversation.
     Find,
 }
 
 pub struct Chat {
     pub tab: Tab,
     pub panel_scroll: i32,
-    /// The account name shown at the top of the settings screen.
     profile: Field<NAME_CAPACITY>,
-    /// Whether the new-conversation panel replaces the conversation list.
     pub new_chat: bool,
-    /// Whether the three-dots menu of the panel header is showing.
     pub menu_open: bool,
-    /// The panel listing the favourite messages replaces the conversation list.
     pub starred_open: bool,
-    /// Whether the bar that searches the open conversation is showing, what it looks for, and which
-    /// of the matches (oldest first) is the current one.
     pub find_open: bool,
     find: Field<FIND_CAPACITY>,
     find_current: usize,
-    /// Messages that arrived in the open conversation while it was scrolled up (the button that jumps down counts them).
     pub below_count: u8,
-    /// The message the pointer is over (its reaction button shows), and the message an open emoji picker reacts to.
     pub hover: Option<usize>,
-    /// Waiting for older messages of the open conversation (`OLDER`): when it was asked (0: not waiting) and
-    /// how tall the conversation was then. `exhausted` marks the conversations that have no more.
     older_asked: i64,
     older_content: i32,
     exhausted: u64,
-    /// The pool of preview pictures (RGB565, `THUMB_SIDE` wide rows), their sizes, and the next slot to reuse.
     thumb_size: [(u8, u8); THUMB_SLOTS],
     thumb_next: u8,
-    /// When the preview asked for last was asked (0: none is pending).
     thumb_asked: i64,
     pub picker_reaction: Option<usize>,
-    /// The message marked after a jump from a quote, until the next key, click or scroll.
     pub flash: Option<usize>,
-    /// The message the next one answers (its id), while a reply is being written.
     reply_to: [u8; ID_CAPACITY],
     reply_to_len: u8,
-    /// The message named by `reply_to` is being edited: its text is in the box and sending replaces it.
     pub editing: bool,
-    /// The pop-up over a message opened with the right button: (message number, x, y).
     pub message_menu: Option<(usize, i32, i32)>,
-    /// The caret is in its visible half of the blink; any key or click makes it visible again.
     pub caret_on: bool,
-    /// The window has the keyboard focus (no caret, no blinking, while it does not).
     pub window_focused: bool,
-    /// Earlier states of the message being typed, oldest first, for Ctrl+Z; and the ones undone, for Ctrl+Shift+Z.
     undo_len: usize,
     redo_len: usize,
     last_change: Change,
-    /// Text copied with Ctrl+C or Ctrl+X, waiting for the window to put it on the clipboard.
     clip: [u8; MESSAGE_CAPACITY],
     clip_len: usize,
     clip_pending: bool,
     paste_wanted: bool,
-    /// The phone-number keypad of the calls tab replaces its list.
     pub dialpad_open: bool,
     pub call_phase: CallPhase,
     pub muted: bool,
     call_name: Field<NAME_CAPACITY>,
     call_since: i64,
     call_reason: Field<BANNER_CAPACITY>,
-    /// When the `Ended` screen closes by itself.
     call_until: i64,
-    /// A message box over everything, closed with OK: what went wrong with a call.
     pub dialog_open: bool,
-    /// The list of conversations a message is being forwarded to (Encaminhar), and the text going.
     pub forward_open: bool,
     forward_text: [u8; MESSAGE_CAPACITY],
     forward_len: usize,
     pub forward_scroll: i32,
-    /// While the message box asks whether to delete message `n` for everyone.
     pub confirm_delete: Option<usize>,
-    /// The conversation whose messages a message box asks to clear.
     pub confirm_clear: Option<usize>,
-    /// The conversation whose removal from the list a message box asks to confirm.
     pub confirm_remove: Option<usize>,
-    /// The dropdown of the three dots in the conversation header.
     pub chat_menu_open: bool,
-    /// The contact's panel over the right edge of the conversation.
     pub info_open: bool,
     dialog_title: Field<64>,
     dialog_body: Field<192>,
@@ -889,8 +768,6 @@ pub struct Chat {
     call_count: usize,
     favorites: [Call; MAX_FAVORITES],
     favorite_count: usize,
-    /// Ranks handed out to conversations: the history counts down from `HISTORY_RANK`, live activity
-    /// counts up from `LIVE_RANK`, so anything live outranks anything from the history.
     next_history_rank: u32,
     next_live_rank: u32,
     pub selected: usize,
@@ -899,22 +776,16 @@ pub struct Chat {
     pub conversation_scroll: i32,
     pub search: Field<SEARCH_CAPACITY>,
     pub draft: Field<MESSAGE_CAPACITY>,
-    /// A line of bad news from the core (for example that sending is not implemented yet), shown until the next key or click.
     pub banner: Field<BANNER_CAPACITY>,
     pub picker_open: bool,
     pub picker_row: usize,
-    /// Whether a conversation is open; until one is, the right side shows the welcome card.
     pub open: bool,
-    /// The "Não lidas" filter chip.
     pub unread_only: bool,
     conversations: [Conversation; MAX_CHATS],
-    /// Conversations that match the search, in list order.
     pub visible: [u8; MAX_CHATS],
     pub visible_len: usize,
     pending_accent: Option<char>,
-    /// False while the core is still loading history: those messages are not news.
     live: bool,
-    /// Kept apart from `Chat` (see `messages_buffer`).
     messages: &'static mut [Message; MAX_MESSAGES],
     text_used: usize,
     message_count: usize,
@@ -922,28 +793,22 @@ pub struct Chat {
     window_height: i32,
 }
 
-/// Where the conversation list ends and the open conversation begins: the icon rail plus a list
-/// panel that takes 30% of the window.
 pub fn sidebar_width(window_width: i32) -> i32 {
     RAIL_W + (window_width * 30 / 100).clamp(300, 575)
 }
 
 pub struct BubbleShape {
-    /// Width of the text area, without the horizontal padding.
     pub width: i32,
     pub height: i32,
-    /// Whether the time shares the last line of text instead of taking a row of its own.
     pub time_inline: bool,
 }
 
-/// Room the small star of a favourite message takes before the time.
 pub const STAR_WIDTH: i32 = 14;
 
 pub fn meta_width(time: &str, outgoing: bool, starred: bool) -> i32 {
     font::measure(time, META) + if outgoing { 4 + TICKS_WIDTH } else { 0 } + if starred { STAR_WIDTH } else { 0 }
 }
 
-/// `quote_width` is the width of the quoted message's block, or 0 when the bubble quotes nothing.
 pub fn bubble_shape(text: &str, time: &str, outgoing: bool, starred: bool, text_limit: i32, quote_width: i32, block: (i32, i32)) -> BubbleShape {
     let meta = meta_width(time, outgoing, starred);
     let (mut count, mut widest, mut last) = (0, 0, 0);
@@ -971,8 +836,6 @@ fn fold(c: char) -> char {
     }
 }
 
-/// Where `query` first appears in `text` at or after byte `from`, ignoring case and accents: the byte
-/// range of the match. Folding maps one character to one character, so the ranges line up.
 pub fn find_from(text: &str, query: &str, from: usize) -> Option<(usize, usize)> {
     if query.is_empty() {
         return None;
@@ -998,7 +861,6 @@ pub fn find_from(text: &str, query: &str, from: usize) -> Option<(usize, usize)>
     None
 }
 
-/// Whether `query` appears in `name`, ignoring case and accents.
 fn matches(name: &str, query: &str) -> bool {
     name.char_indices().any(|(start, _)| {
         let mut rest = name[start..].chars().map(fold);
@@ -1006,7 +868,6 @@ fn matches(name: &str, query: &str) -> bool {
     })
 }
 
-/// Writes `SEND\t<chat>\t` at the start of `line` and returns its length.
 fn write_send_head(line: &mut [u8], kind: &[u8], chat: usize) -> usize {
     line[..kind.len()].copy_from_slice(kind);
     let mut at = kind.len();
@@ -1019,7 +880,6 @@ fn write_send_head(line: &mut [u8], kind: &[u8], chat: usize) -> usize {
     at + 2
 }
 
-/// The accented letter a dead key and a base letter make together.
 fn compose(accent: char, base: char) -> Option<char> {
     let pairs = match accent {
         '´' => "aáeéiíoóuúAÁEÉIÍOÓUÚcçCÇ",
@@ -1038,13 +898,10 @@ fn compose(accent: char, base: char) -> Option<char> {
     None
 }
 
-/// Today, in days since 1970-01-01 (Brasilia time).
 pub fn today() -> u16 {
     ((sys::unix_seconds() + BRASILIA_OFFSET_SECONDS).div_euclid(86_400)) as u16
 }
 
-/// The time and the day of a `MSG` time field: "HH:MM", optionally followed by a space and the day
-/// number; without one the message is from today (0).
 fn split_stamp(time: &str) -> ([u8; 5], u16) {
     let mut stamp = [b' '; 5];
     let (clock, day) = time.split_once(' ').unwrap_or((time, ""));
@@ -1056,7 +913,6 @@ fn split_stamp(time: &str) -> ([u8; 5], u16) {
 const WEEKDAYS: [&str; 7] = ["DOMINGO", "SEGUNDA-FEIRA", "TERÇA-FEIRA", "QUARTA-FEIRA", "QUINTA-FEIRA", "SEXTA-FEIRA", "SÁBADO"];
 const WEEKDAYS_SHORT: [&str; 7] = ["Dom", "Seg", "Ter", "Qua", "Qui", "Sex", "Sáb"];
 
-/// (year, month, day) of a day count since 1970-01-01 (Howard Hinnant's civil-from-days).
 fn civil_date(days: i64) -> (i64, i64, i64) {
     let z = days + 719_468;
     let era = z.div_euclid(146_097);
@@ -1069,7 +925,6 @@ fn civil_date(days: i64) -> (i64, i64, i64) {
     (yoe + era * 400 + i64::from(month <= 2), month, day)
 }
 
-/// "dd/mm/aaaa" in `buffer`.
 fn date_text(day: u16, buffer: &mut [u8; 10]) -> &str {
     let (year, month, date) = civil_date(day as i64);
     let digits = [date / 10, date % 10, -1, month / 10, month % 10, -1, year / 1000, year / 100 % 10, year / 10 % 10, year % 10];
@@ -1079,7 +934,6 @@ fn date_text(day: u16, buffer: &mut [u8; 10]) -> &str {
     core::str::from_utf8(&buffer[..]).unwrap_or("")
 }
 
-/// The chip above the messages of one day: HOJE, ONTEM, the weekday for the last week, else the date.
 pub fn day_chip(day: u16, buffer: &mut [u8; 10]) -> &str {
     let ago = today().saturating_sub(day);
     match ago {
@@ -1090,8 +944,6 @@ pub fn day_chip(day: u16, buffer: &mut [u8; 10]) -> &str {
     }
 }
 
-/// What the conversation list shows for the last message: its time today, else Ontem, the weekday's
-/// first letters for the last week, else the date.
 pub fn list_day<'a>(day: u16, clock: &'a str, buffer: &'a mut [u8; 10]) -> &'a str {
     let ago = today().saturating_sub(day);
     match ago {
@@ -1201,7 +1053,6 @@ impl Chat {
         }
     }
 
-    /// Lays out the empty chat screen for the given window size; the core fills it in.
     pub fn start(&mut self, window_width: i32, window_height: i32) {
         self.update_visible();
         self.resize(window_width, window_height);
@@ -1211,7 +1062,6 @@ impl Chat {
         &self.conversations[index]
     }
 
-    /// Forgets every conversation and message.
     pub fn reset(&mut self) {
         self.conversations = [Conversation::EMPTY; MAX_CHATS];
         self.next_history_rank = HISTORY_RANK;
@@ -1267,7 +1117,6 @@ impl Chat {
         &self.my_status
     }
 
-    /// A contact's status: `segments` parts in its ring, the last `unseen` of them not yet seen.
     pub fn add_story(&mut self, segments: u16, unseen: u16, time: &str, name: &str) {
         if self.story_count < MAX_STORIES {
             self.stories[self.story_count].set(segments, unseen, unseen == 0, time, name, "");
@@ -1301,12 +1150,10 @@ impl Chat {
         &self.suggestions[index]
     }
 
-    /// Whether some status has not been seen yet (the dot on the rail).
     pub fn has_unseen_status(&self) -> bool {
         self.stories[..self.story_count].iter().any(|story| story.second > 0)
     }
 
-    /// Whether some followed channel has unread updates.
     pub fn has_unread_channel(&self) -> bool {
         self.channels[..self.channel_count].iter().any(|channel| channel.first > 0)
     }
@@ -1323,7 +1170,6 @@ impl Chat {
         self.focus = Focus::Message;
     }
 
-    /// A key of the on-screen keypad: a digit, `+`, or backspace (`\u{8}`).
     pub fn dial_key(&mut self, key: char) {
         if key == '\u{8}' {
             self.search.pop();
@@ -1332,7 +1178,6 @@ impl Chat {
         }
     }
 
-    /// Calls favourite number `index`.
     pub fn call_favorite(&mut self, index: usize) {
         let mut name = [0u8; NAME_CAPACITY];
         let len = self.favorites[index].name_len as usize;
@@ -1350,8 +1195,6 @@ impl Chat {
         sys::write_all(1, line);
     }
 
-    /// The phone button of the open conversation: the core is told which one (`DIALCHAT chat`), since two
-    /// people may go by one name.
     pub fn call_conversation(&mut self) {
         if self.call_phase != CallPhase::Idle || !self.open {
             return;
@@ -1368,13 +1211,11 @@ impl Chat {
         write_command(b"DIALCHAT\t", self.selected, b"\n");
     }
 
-    /// The call screen's microphone button (`CALLMUTE 1|0`).
     pub fn toggle_call_mute(&mut self) {
         self.muted = !self.muted;
         Self::tell_core(if self.muted { b"CALLMUTE\t1\n" } else { b"CALLMUTE\t0\n" });
     }
 
-    /// We call `name`: the core is told, and the call rings until it says the other side answered.
     pub fn start_call(&mut self, name: &str) {
         if self.call_phase != CallPhase::Idle {
             return;
@@ -1390,7 +1231,6 @@ impl Chat {
         Self::tell_core(&line[..6 + len]);
     }
 
-    /// Someone calls us.
     pub fn incoming_call(&mut self, name: &str) {
         if self.call_phase == CallPhase::Idle {
             self.set_call_name(name);
@@ -1414,7 +1254,6 @@ impl Chat {
         }
     }
 
-    /// Declines, or ends, whatever call there is.
     pub fn hang_up(&mut self) {
         if self.call_phase != CallPhase::Idle {
             self.call_phase = CallPhase::Idle;
@@ -1422,7 +1261,6 @@ impl Chat {
         }
     }
 
-    /// The core says the call we placed was picked up.
     pub fn call_connected(&mut self) {
         if self.call_phase == CallPhase::Ringing {
             self.call_phase = CallPhase::Active;
@@ -1430,7 +1268,6 @@ impl Chat {
         }
     }
 
-    /// The call is over. With a `reason` and a call on screen, the screen stays two seconds to show it.
     pub fn call_ended(&mut self, reason: &str) {
         let on_screen = matches!(self.call_phase, CallPhase::Ringing | CallPhase::Active);
         if reason.is_empty() || !on_screen {
@@ -1449,19 +1286,16 @@ impl Chat {
         self.call_reason.text()
     }
 
-    /// Whether the screen needs redrawing every second (a clock or a countdown is running).
     pub fn call_ticking(&self) -> bool {
         matches!(self.call_phase, CallPhase::Active | CallPhase::Ended)
     }
 
-    /// Called once a second while `call_ticking`.
     pub fn tick(&mut self) {
         if self.call_phase == CallPhase::Ended && sys::unix_seconds() >= self.call_until {
             self.call_phase = CallPhase::Idle;
         }
     }
 
-    /// The call could not be made: whatever was on screen goes, and a message box says why.
     pub fn call_failed(&mut self, title: &str, body: &str) {
         self.call_phase = CallPhase::Idle;
         self.dialog_title.clear();
@@ -1483,7 +1317,6 @@ impl Chat {
         self.dialog_body.text()
     }
 
-    /// A call that just happened, at the top of the recents.
     pub fn add_call_first(&mut self, kind: CallKind, count: u8, time: &str, name: &str) {
         if self.call_count == MAX_CALLS {
             self.call_count -= 1;
@@ -1496,7 +1329,6 @@ impl Chat {
         store(&mut call.name, &mut call.name_len, name);
     }
 
-    /// `mm:ss` (or `h:mm:ss`) of the active call, in `buffer`.
     pub fn call_clock<'a>(&self, buffer: &'a mut [u8; 8]) -> &'a str {
         let seconds = (sys::unix_seconds() - self.call_since).max(0);
         let (hours, minutes, secs) = (seconds / 3600, seconds / 60 % 60, seconds % 60);
@@ -1525,13 +1357,11 @@ impl Chat {
         }
     }
 
-    /// The core is about to send the contacts that match the search box.
     pub fn clear_contacts(&mut self) {
         self.contact_count = 0;
         self.panel_scroll = self.panel_scroll.min(self.max_panel_scroll());
     }
 
-    /// Asks the core for the contacts that match the search box (`CONTACTS<TAB>query`).
     fn request_contacts(&self) {
         let query = self.search.text().as_bytes();
         let mut line = [0u8; SEARCH_CAPACITY + 10];
@@ -1561,7 +1391,6 @@ impl Chat {
         self.update_visible();
     }
 
-    /// Opens the conversation with the contact if there already is one.
     pub fn pick_contact(&mut self, index: usize) {
         let name = self.contacts[index].name();
         if let Some(chat) = (0..MAX_CHATS).find(|&i| self.conversations[i].used && self.conversations[i].name() == name) {
@@ -1569,7 +1398,6 @@ impl Chat {
             self.select(chat);
             return;
         }
-        // No conversation yet: the core makes one and answers with `SHOWCHAT`.
         let mut line = [0u8; NAME_CAPACITY + 10];
         line[..9].copy_from_slice(b"OPENCHAT\t");
         let len = name.len();
@@ -1578,7 +1406,6 @@ impl Chat {
         sys::write_all(1, &line[..10 + len]);
     }
 
-    /// Starts a conversation with the phone number typed in the search box (`OPENCHAT` with its digits).
     pub fn pick_number(&mut self) {
         let mut digits = [0u8; PHONE_DIGITS];
         let Some(count) = phone_digits(self.search.text(), &mut digits) else { return };
@@ -1589,7 +1416,6 @@ impl Chat {
         sys::write_all(1, &line[..10 + count]);
     }
 
-    /// "Mensagens para mim": the conversation with ourselves (the core makes it when it does not exist).
     pub fn pick_self(&mut self) {
         if let Some(chat) = (0..MAX_CHATS).find(|&i| self.conversations[i].used && self.conversations[i].name() == SELF_CHAT) {
             self.close_new_chat();
@@ -1599,7 +1425,6 @@ impl Chat {
         sys::write_all(1, b"OPENCHAT\t\n");
     }
 
-    /// The core made (or found) conversation `chat`: leave the panel and show it.
     pub fn show_chat(&mut self, chat: usize) {
         if chat < MAX_CHATS && self.conversations[chat].used {
             self.close_new_chat();
@@ -1607,8 +1432,6 @@ impl Chat {
         }
     }
 
-    /// Rows of the new-conversation panel with their top edge in content coordinates. While
-    /// searching, only the matching contacts show. Returns the content height.
     pub fn contacts_place(&self, mut visit: impl FnMut(ContactsItem, i32)) -> i32 {
         let query = self.search.text();
         let mut y = NEW_CHAT_TOP;
@@ -1655,7 +1478,6 @@ impl Chat {
         &self.favorites[index]
     }
 
-    /// Switches the rail tab; the search box starts empty on each one.
     pub fn set_tab(&mut self, tab: Tab) {
         if tab == self.tab {
             return;
@@ -1672,8 +1494,6 @@ impl Chat {
         self.update_visible();
     }
 
-    /// Visits the rows of the calls screen that match the search box, with their top edge in
-    /// scrolling content coordinates (the list's own top is `CALLS_TOP`). Returns the content height.
     pub fn calls_place(&self, mut visit: impl FnMut(CallsItem, i32)) -> i32 {
         let query = self.search.text();
         let mut y = CALLS_TOP;
@@ -1696,7 +1516,6 @@ impl Chat {
         y
     }
 
-    /// Rows of the status screen with their top edge in content coordinates, and the content height.
     pub fn status_place(&self, mut visit: impl FnMut(StatusItem, i32)) -> i32 {
         visit(StatusItem::Mine, HEADER_H);
         let mut y = 142;
@@ -1715,7 +1534,6 @@ impl Chat {
         y
     }
 
-    /// Rows of the channels screen, same convention.
     pub fn channels_place(&self, mut visit: impl FnMut(ChannelsItem, i32)) -> i32 {
         let query = self.search.text();
         let mut y = CALLS_TOP;
@@ -1750,8 +1568,6 @@ impl Chat {
         (content - self.window_height).max(0)
     }
 
-    // ---- favourite messages
-
     pub fn open_starred(&mut self) {
         self.starred_open = true;
         self.panel_scroll = 0;
@@ -1768,12 +1584,10 @@ impl Chat {
         self.messages[..self.message_count].iter().filter(|message| message.starred).count()
     }
 
-    /// The `nth` favourite message (newest first), by its number among all the messages.
     pub fn starred_nth(&self, nth: usize) -> Option<usize> {
         (0..self.message_count).rev().filter(|&index| self.messages[index].starred).nth(nth)
     }
 
-    /// Opens the conversation of the `nth` favourite and shows the message.
     pub fn open_starred_message(&mut self, nth: usize) {
         let Some(index) = self.starred_nth(nth) else { return };
         let target = self.messages[index].chat as usize;
@@ -1786,7 +1600,6 @@ impl Chat {
         self.panel_scroll = (self.panel_scroll + notches * LIST_SCROLL_STEP).clamp(0, self.max_panel_scroll());
     }
 
-    /// Only the line under the name in the conversation header changes: "online", "digitando…"...
     pub fn set_status(&mut self, id: usize, status: &str) {
         if id < MAX_CHATS && self.conversations[id].used {
             let conversation = &mut self.conversations[id];
@@ -1800,7 +1613,6 @@ impl Chat {
         }
     }
 
-    /// Puts `chat` at the top of the list.
     fn bump(&mut self, chat: usize) {
         self.conversations[chat].rank = self.next_live_rank;
         self.next_live_rank += 1;
@@ -1833,7 +1645,6 @@ impl Chat {
         self.update_visible();
     }
 
-    /// A message from the core. An incoming one in a conversation that is not open counts as unread.
     pub fn receive(&mut self, chat: usize, outgoing: bool, read: bool, time: &str, id: &str, reply: &str, text: &str) {
         if chat >= MAX_CHATS || !self.conversations[chat].used {
             return;
@@ -1854,9 +1665,6 @@ impl Chat {
         }
     }
 
-    // ---- photos, videos, voice messages and documents
-
-    /// Message `id` of `chat` carries something besides text (`MEDIA`).
     pub fn set_media(&mut self, chat: usize, id: &str, kind: u8, width: u32, height: u32, label: &str) {
         let Some(index) = self.message_with_id(chat as u8, id) else { return };
         let label = self.intern(label);
@@ -1868,7 +1676,6 @@ impl Chat {
         self.recompute_height(index);
     }
 
-    /// The preview picture of message `id` starts arriving (`THUMB`): it takes the next slot of the pool.
     pub fn thumb_start(&mut self, chat: usize, id: &str, width: usize, height: usize) {
         let Some(index) = self.message_with_id(chat as u8, id) else { return };
         if width == 0 || height == 0 || width > THUMB_SIDE || height > THUMB_SIDE {
@@ -1877,7 +1684,6 @@ impl Chat {
         }
         let slot = self.thumb_next as usize % THUMB_SLOTS;
         self.thumb_next = ((slot + 1) % THUMB_SLOTS) as u8;
-        // Whoever held the slot has to ask again if it is shown once more.
         for other in self.messages[..self.message_count].iter_mut() {
             if other.thumb == 2 && other.slot as usize == slot {
                 other.thumb = 0;
@@ -1888,7 +1694,6 @@ impl Chat {
         self.messages[index].thumb = 1;
     }
 
-    /// One row of pixels of the picture that is arriving, as hex of little-endian RGB565.
     pub fn thumb_row(&mut self, chat: usize, id: &str, row: usize, hex: &[u8]) {
         let Some(index) = self.message_with_id(chat as u8, id) else { return };
         let message = &mut self.messages[index];
@@ -1913,7 +1718,6 @@ impl Chat {
         }
     }
 
-    /// The core has no preview for message `id` (`THUMBFAIL`).
     pub fn thumb_failed(&mut self, chat: usize, id: &str) {
         if let Some(index) = self.message_with_id(chat as u8, id) {
             self.messages[index].thumb = 3;
@@ -1921,7 +1725,6 @@ impl Chat {
         self.thumb_asked = 0;
     }
 
-    /// The preview picture of `message`: its pixels (rows `THUMB_SIDE` apart), width and height.
     pub fn thumb_of(&self, message: &Message) -> Option<(&[u16], usize, usize)> {
         if message.thumb != 2 {
             return None;
@@ -1931,8 +1734,6 @@ impl Chat {
         Some((unsafe { &(*core::ptr::addr_of!(THUMBS))[slot] }, width as usize, height as usize))
     }
 
-    /// Asks the core for the preview of a photo or video that is on screen and has none (`THUMB chat id`),
-    /// one at a time.
     pub fn request_thumbs(&mut self) {
         let now = sys::monotonic_ms();
         if !self.open || self.tab != Tab::Chats || self.selected >= MAX_CHATS || (self.thumb_asked != 0 && now - self.thumb_asked < 5000) {
@@ -1978,7 +1779,6 @@ impl Chat {
         sys::write_all(1, &line[..head + id_len + 1]);
     }
 
-    /// An older message of `chat` from the core (`PAST`): it goes before the conversation's first one.
     pub fn receive_older(&mut self, chat: usize, outgoing: bool, read: bool, time: &str, id: &str, reply: &str, text: &str) {
         if chat >= MAX_CHATS || !self.conversations[chat].used {
             return;
@@ -1989,14 +1789,11 @@ impl Chat {
         if let Some(first) = self.messages[..last].iter().position(|m| m.chat as usize == chat) {
             self.messages[first..=last].rotate_right(1);
         }
-        // The numbers of the messages changed under these.
         self.flash = None;
         self.message_menu = None;
         self.hover = None;
     }
 
-    /// Asks the core for messages older than the first one of the open conversation, when the view is at
-    /// its top and there may be more (`OLDER chat id`).
     pub fn request_older_if_top(&mut self) {
         let now = sys::monotonic_ms();
         if !self.open || self.tab != Tab::Chats || self.conversation_scroll > 0 || self.selected >= 64 || self.exhausted >> self.selected & 1 == 1 {
@@ -2017,8 +1814,6 @@ impl Chat {
         self.older_content = self.place(|_, _, _| {});
     }
 
-    /// The core has sent all it had for the open request (`PASTEND chat more`): keep the view on the
-    /// same messages.
     pub fn older_done(&mut self, chat: usize, more: bool) {
         self.older_asked = 0;
         if !more && chat < 64 {
@@ -2030,22 +1825,18 @@ impl Chat {
         }
     }
 
-    /// The other side read everything we sent in `chat`.
     pub fn mark_read(&mut self, chat: usize) {
         for message in self.messages[..self.message_count].iter_mut().filter(|m| m.chat as usize == chat && m.outgoing && m.delivery != Delivery::Failed) {
             message.delivery = Delivery::Read;
         }
     }
 
-    /// The other side's phone got what we sent in `chat`.
     pub fn mark_delivered(&mut self, chat: usize) {
         for message in self.messages[..self.message_count].iter_mut().filter(|m| m.chat as usize == chat && m.outgoing && m.delivery == Delivery::Sent) {
             message.delivery = Delivery::Delivered;
         }
     }
 
-    /// Whether a message just received in `chat` should call for attention: not for the conversation in
-    /// front of the user, nor for a silenced one (`NOTIFY chat`, answered with the same line).
     pub fn notify(&mut self, chat: usize) -> bool {
         if chat >= MAX_CHATS || !self.conversations[chat].used || self.conversations[chat].silenced {
             return false;
@@ -2057,7 +1848,6 @@ impl Chat {
         true
     }
 
-    /// The history is loaded: from now on, incoming messages in other conversations are unread.
     pub fn go_live(&mut self) {
         self.live = true;
     }
@@ -2067,7 +1857,6 @@ impl Chat {
         self.update_visible();
     }
 
-    /// Nothing waits unread in `chat` any more; the core is told (`MARKREAD chat`) when something did.
     fn read_chat(&mut self, chat: usize) {
         if self.conversations[chat].unread == 0 {
             return;
@@ -2077,7 +1866,6 @@ impl Chat {
         sys::write_all(1, &line);
     }
 
-    /// "Marcar todas como lidas" of the menu.
     pub fn mark_all_read(&mut self) {
         for chat in 0..MAX_CHATS {
             if self.conversations[chat].used {
@@ -2087,7 +1875,6 @@ impl Chat {
         self.update_visible();
     }
 
-    /// How many messages wait unread across all conversations.
     pub fn unread_total(&self) -> usize {
         self.conversations.iter().filter(|c| c.used).map(|c| c.unread as usize).sum()
     }
@@ -2102,13 +1889,11 @@ impl Chat {
         self.picker_reaction = None;
     }
 
-    /// Opens the emoji picker to choose a reaction to message `index` (the "+" of the reaction row).
     pub fn open_reaction_picker(&mut self, index: usize) {
         self.picker_open = true;
         self.picker_reaction = Some(index);
     }
 
-    /// The emoji chosen in the picker becomes the reaction to the message it was opened for.
     pub fn react_with_picker(&mut self, emoji_index: usize) {
         if let Some(message) = self.picker_reaction.take() {
             let (first, _) = font::emoji_chars(emoji_index);
@@ -2123,7 +1908,6 @@ impl Chat {
         self.picker_row = (self.picker_row as i32 + notches).clamp(0, last) as usize;
     }
 
-    /// Puts emoji number `index` of the picker into the message being written.
     pub fn insert_emoji(&mut self, index: usize) {
         let (first, second) = font::emoji_chars(index);
         self.focus = Focus::Message;
@@ -2261,7 +2045,6 @@ impl Chat {
         self.recompute_height(index);
     }
 
-    /// Message `id` of the group `chat` was written by `name` (`WHO`).
     pub fn set_author(&mut self, chat: usize, id: &str, name: &str) {
         let Some(index) = self.message_with_id(chat as u8, id) else { return };
         let at_bottom = chat == self.selected && self.at_bottom();
@@ -2274,7 +2057,6 @@ impl Chat {
         }
     }
 
-    /// The bubble of `message`: its text and what goes with it, with a row on top for a group's author.
     pub fn shape_of(&self, message: &Message) -> BubbleShape {
         let reactions = if message.tally[0] != 0 { REACTION_H } else { 0 };
         BubbleShape { width: message.width as i32, height: message.height as i32 - reactions, time_inline: message.time_inline }
@@ -2289,7 +2071,6 @@ impl Chat {
         shape
     }
 
-    /// The height message `index` takes: its bubble, the quote it holds and the reactions under it.
     fn recompute_height(&mut self, index: usize) {
         let shape = self.measure_shape(&self.messages[index]);
         let message = &mut self.messages[index];
@@ -2299,7 +2080,6 @@ impl Chat {
         message.time_inline = shape.time_inline;
     }
 
-    /// The message of `chat` with connection id `id`.
     fn message_with_id(&self, chat: u8, id: &str) -> Option<usize> {
         if id.is_empty() {
             return None;
@@ -2307,23 +2087,19 @@ impl Chat {
         self.messages[..self.message_count].iter().position(|m| m.chat == chat && m.id() == id)
     }
 
-    /// The message that `message` answers, when it is one we still have.
     pub fn quoted_by(&self, message: &Message) -> Option<&Message> {
         self.message_with_id(message.chat, message.reply_id()).map(|found| &self.messages[found])
     }
 
-    /// Width the quote block of `message` needs (0 when it quotes nothing we have).
     pub fn quote_width_of(&self, message: &Message) -> i32 {
         let Some(quoted) = self.quoted_by(message) else { return 0 };
         (font::measure(quoted.text(), BODY).max(font::measure(self.author_of(quoted), META)) + 28).min(self.text_limit)
     }
 
-    /// Message number `index` among all the messages.
     pub fn index_message(&self, index: usize) -> &Message {
         &self.messages[index]
     }
 
-    /// The number of `message` among all the messages (for the pop-up over a message).
     pub fn index_of(&self, message: &Message) -> usize {
         (message as *const Message as usize - self.messages.as_ptr() as usize) / core::mem::size_of::<Message>()
     }
@@ -2332,7 +2108,6 @@ impl Chat {
         self.conversations[chat].name()
     }
 
-    /// Who a message is from, as its quote shows: "Você", or the conversation's name.
     pub fn author_of<'a>(&'a self, message: &'a Message) -> &'a str {
         if message.outgoing {
             "Você"
@@ -2343,7 +2118,6 @@ impl Chat {
         }
     }
 
-    /// Message `id` of `chat` was deleted for everyone (by us, or by the other side).
     pub fn mark_deleted(&mut self, chat: usize, id: &str, by_me: bool) {
         if self.message_with_id(chat as u8, id).is_none() {
             return;
@@ -2362,7 +2136,6 @@ impl Chat {
         self.recompute_height(index);
     }
 
-    /// Opens the list of conversations to forward message `index` to.
     pub fn open_forward(&mut self, index: usize) {
         let message = &self.messages[index];
         if message.deleted || message.len == 0 {
@@ -2375,7 +2148,6 @@ impl Chat {
         self.forward_open = true;
     }
 
-    /// The conversations offered when forwarding, freshest first, and how many.
     pub fn forward_targets(&self) -> ([u8; MAX_CHATS], usize) {
         let mut targets = [0u8; MAX_CHATS];
         let mut count = 0;
@@ -2397,7 +2169,6 @@ impl Chat {
         self.forward_scroll = (self.forward_scroll + notches * FORWARD_ROW_H / 2).clamp(0, max);
     }
 
-    /// Sends the text being forwarded to conversation `chat` and closes the list.
     pub fn forward_to(&mut self, chat: usize) {
         self.forward_open = false;
         if chat >= MAX_CHATS || !self.conversations[chat].used {
@@ -2419,7 +2190,6 @@ impl Chat {
         }
     }
 
-    /// Asks before deleting our message `index` for everyone (the message box has Cancel and Delete).
     pub fn ask_delete(&mut self, index: usize) {
         let message = &self.messages[index];
         if !message.outgoing || message.deleted || message.id_len == 0 {
@@ -2437,14 +2207,10 @@ impl Chat {
         self.confirm_delete = Some(index);
     }
 
-    /// Whether the message box asks something (its main button then deletes or clears).
     pub fn confirming(&self) -> bool {
         self.confirm_delete.is_some() || self.confirm_clear.is_some() || self.confirm_remove.is_some()
     }
 
-    // ---- the conversation's menu
-
-    /// "Silenciar notificações" / "Reativar notificações": the core is told (`MUTE chat 1|0`).
     pub fn toggle_silence(&mut self) {
         let chat = self.selected;
         let silenced = !self.conversations[chat].silenced;
@@ -2452,7 +2218,6 @@ impl Chat {
         write_command(b"MUTE\t", chat, if silenced { b"\t1\n" } else { b"\t0\n" });
     }
 
-    /// "Limpar conversa": asks first.
     pub fn ask_clear(&mut self) {
         self.dialog_title.clear();
         for c in "Limpar esta conversa?".chars() {
@@ -2466,7 +2231,6 @@ impl Chat {
         self.confirm_clear = Some(self.selected);
     }
 
-    /// "Apagar conversa": asks first.
     pub fn ask_remove(&mut self) {
         self.dialog_title.clear();
         for c in "Apagar esta conversa?".chars() {
@@ -2480,7 +2244,6 @@ impl Chat {
         self.confirm_remove = Some(self.selected);
     }
 
-    /// Takes `chat` off the list with its messages and tells the core (`DELETECHAT chat`).
     fn remove_conversation(&mut self, chat: usize) {
         self.clear_messages_of(chat);
         if self.open && self.selected == chat {
@@ -2495,7 +2258,6 @@ impl Chat {
         self.update_visible();
     }
 
-    /// Drops the messages of `chat` from the screen and tells the core (`CLEARCHAT chat`).
     fn clear_conversation(&mut self, chat: usize) {
         self.clear_messages_of(chat);
         write_command(b"CLEARCHAT\t", chat, b"\n");
@@ -2516,7 +2278,6 @@ impl Chat {
         self.conversation_scroll = 0;
     }
 
-    /// The answer to the message box: `true` is its main button (OK, or Delete when it asks).
     pub fn dialog_answer(&mut self, main_button: bool) {
         self.dialog_open = false;
         if let Some(chat) = self.confirm_remove.take() {
@@ -2536,8 +2297,6 @@ impl Chat {
         }
     }
 
-    /// Deletes our message `index` for everyone: the ui shows it as deleted and the core is told
-    /// (`DELETE chat id`).
     pub fn delete_for_everyone(&mut self, index: usize) {
         let message = &self.messages[index];
         if !message.outgoing || message.deleted || message.id_len == 0 {
@@ -2556,8 +2315,6 @@ impl Chat {
         self.mark_deleted(chat, id, true);
     }
 
-    /// The reactions of message `id` of `chat` as the core counts them: the emoji we put (empty: none) and
-    /// `emoji:count` pairs separated by spaces.
     pub fn set_reactions(&mut self, chat: usize, id: &str, mine: &str, counts: &str) {
         let Some(index) = self.message_with_id(chat as u8, id) else { return };
         let message = &mut self.messages[index];
@@ -2572,8 +2329,6 @@ impl Chat {
         self.recompute_height(index);
     }
 
-    /// We react to message `index` with `emoji` (the same one again takes it back): the ui shows it and the
-    /// core is told (`REACT chat id emoji`).
     pub fn react(&mut self, index: usize, emoji: char) {
         let message = &self.messages[index];
         if message.id_len == 0 || message.deleted {
@@ -2598,7 +2353,6 @@ impl Chat {
         self.recompute_height(index);
     }
 
-    /// Scrolls to message `index` and marks it for a moment (a click on a quote).
     pub fn jump_to_message(&mut self, index: usize) {
         let mut target = None;
         let wanted = self.index_of(&self.messages[index]);
@@ -2613,7 +2367,6 @@ impl Chat {
         }
     }
 
-    /// The core is giving number `chat` to another conversation (`FORGET chat`): drop what the old one had.
     pub fn forget(&mut self, chat: usize) {
         if chat >= MAX_CHATS || !self.conversations[chat].used {
             return;
@@ -2648,8 +2401,6 @@ impl Chat {
         }
     }
 
-    /// The core could not send what we sent in `chat` (`SENDFAIL chat`): the oldest message still waiting
-    /// for its id says so, and takes a stand-in id so the next `SENT` does not land on it.
     pub fn send_failed(&mut self, chat: usize) {
         const PREFIX: &[u8] = "Não enviada: ".as_bytes();
         self.make_room(MESSAGE_CAPACITY);
@@ -2670,23 +2421,18 @@ impl Chat {
         self.recompute_height(index);
     }
 
-    /// The core gave the connection id to what we sent last in `chat` (oldest message still without one).
     pub fn set_sent_id(&mut self, chat: usize, id: &str) {
         if let Some(message) = self.messages[..self.message_count].iter_mut().find(|m| m.chat as usize == chat && m.outgoing && m.id_len == 0) {
             store_id(&mut message.id, &mut message.id_len, id);
         }
     }
 
-    // ---- favourites
-
-    /// A favourite mark set by the core (`STARRED chat id 1|0`).
     pub fn set_starred(&mut self, chat: usize, id: &str, starred: bool) {
         let Some(index) = self.message_with_id(chat as u8, id) else { return };
         self.messages[index].starred = starred;
         self.recompute_height(index);
     }
 
-    /// Marks (or unmarks) message `index` and tells the core (`STAR chat id 1|0`).
     pub fn toggle_star(&mut self, index: usize) {
         let message = &self.messages[index];
         if message.id_len == 0 || message.deleted {
@@ -2705,15 +2451,11 @@ impl Chat {
         self.recompute_height(index);
     }
 
-    // ---- replying
-
-    /// The message being answered, if a reply is being written.
     pub fn replying_to(&self) -> Option<&Message> {
         let id = core::str::from_utf8(&self.reply_to[..self.reply_to_len as usize]).ok()?;
         self.message_with_id(self.selected as u8, id).map(|index| &self.messages[index])
     }
 
-    /// Height of the bar above the footer that shows the message being answered.
     pub fn reply_bar_h(&self) -> i32 {
         if self.replying_to().is_some() {
             REPLY_BAR_H
@@ -2741,7 +2483,6 @@ impl Chat {
         }
     }
 
-    /// Puts our message `index` in the box to change it.
     pub fn start_edit(&mut self, index: usize) {
         let message = &self.messages[index];
         if !message.outgoing || message.deleted || message.id_len == 0 {
@@ -2759,7 +2500,6 @@ impl Chat {
         self.focus = Focus::Message;
     }
 
-    /// Sends the edited text (`EDIT chat id text`) and shows it in place of the old one.
     fn finish_edit(&mut self) {
         let (id, id_len, len) = (self.reply_to, self.reply_to_len as usize, self.draft.len);
         let Ok(id) = core::str::from_utf8(&id[..id_len]) else { return };
@@ -2781,7 +2521,6 @@ impl Chat {
         self.forget_history();
     }
 
-    /// The core says message `id` of `chat` now reads `text` (the other side edited it).
     pub fn set_text(&mut self, chat: usize, id: &str, text: &str) {
         let mut end = text.len().min(MESSAGE_CAPACITY);
         while !text.is_char_boundary(end) {
@@ -2796,7 +2535,6 @@ impl Chat {
         self.recompute_height(index);
     }
 
-    /// Copies message `index`'s text to the clipboard.
     pub fn copy_message(&mut self, index: usize) {
         let text = self.messages[index].text();
         let len = text.len().min(MESSAGE_CAPACITY);
@@ -2814,8 +2552,6 @@ impl Chat {
         self.clip_pending = true;
     }
 
-    /// Visits the bubbles of the open conversation with their top edge inside the scrolling
-    /// content, and whether each one starts a new run from the same sender. Returns the content height.
     pub fn place(&self, mut visit: impl FnMut(&Message, i32, bool)) -> i32 {
         let mut y = CONVERSATION_TOP - DAY_CHIP_ROW;
         let mut previous: Option<bool> = None;
@@ -2840,7 +2576,6 @@ impl Chat {
         y + CONVERSATION_BOTTOM
     }
 
-    /// What the find bar looks for; empty while the bar is closed.
     pub fn find_query(&self) -> &str {
         if self.find_open {
             self.find.text()
@@ -2857,24 +2592,19 @@ impl Chat {
         self.find.text()
     }
 
-    /// Whether `message` (of the open conversation) contains what the find bar looks for.
     pub fn is_find_match(&self, message: &Message) -> bool {
         find_from(message.text(), self.find_query(), 0).is_some()
     }
 
-    /// How many messages of the open conversation match.
     pub fn find_count(&self) -> usize {
         self.messages[..self.message_count].iter().filter(|m| m.chat as usize == self.selected && self.is_find_match(m)).count()
     }
 
-    /// Which match is current (0 based, oldest first), if there are any.
     pub fn find_position(&self) -> Option<usize> {
         let count = self.find_count();
         (count > 0).then(|| self.find_current.min(count - 1))
     }
 
-    /// The `n`th matching message of the open conversation, oldest first: its number among the
-    /// conversation's messages.
     pub fn is_current_find(&self, message: &Message) -> bool {
         let Some(current) = self.find_position() else { return false };
         self.messages[..self.message_count]
@@ -2900,13 +2630,11 @@ impl Chat {
         self.focus = Focus::Message;
     }
 
-    /// The query changed: start at the newest match and show it.
     fn find_changed(&mut self) {
         self.find_current = self.find_count().saturating_sub(1);
         self.find_jump();
     }
 
-    /// Moves to the next (`forward`, newer) or previous (older) match, wrapping around.
     pub fn find_step(&mut self, forward: bool) {
         let count = self.find_count();
         if count == 0 {
@@ -2917,7 +2645,6 @@ impl Chat {
         self.find_jump();
     }
 
-    /// Scrolls the conversation so the current match is in view.
     fn find_jump(&mut self) {
         let Some(current) = self.find_position() else { return };
         let mut seen = 0;
@@ -2951,7 +2678,6 @@ impl Chat {
         self.messages[..self.message_count].iter().rev().find(|m| m.chat as usize == chat)
     }
 
-    /// The unsent text of conversation `index`: what is typed if it is the open one, else what was left.
     pub fn draft_of(&self, index: usize) -> &str {
         if self.open && index == self.selected {
             return self.draft.text();
@@ -2961,8 +2687,6 @@ impl Chat {
         core::str::from_utf8(&drafts[index][..conversation.draft_len as usize]).unwrap_or("")
     }
 
-    /// Puts the text being typed away with the open conversation, and takes out the new one's.
-    /// Keeps what is typed with the open conversation.
     fn stash_draft(&mut self) {
         if self.open {
             let (len, previous) = (self.draft.len.min(MESSAGE_CAPACITY - 1), self.selected);
@@ -2972,7 +2696,6 @@ impl Chat {
         }
     }
 
-    /// Leaves the open conversation (Esc): what is typed stays as its draft.
     pub fn close_conversation(&mut self) {
         self.info_open = false;
         self.stash_draft();
@@ -2983,7 +2706,6 @@ impl Chat {
         self.find_open = false;
     }
 
-    /// Whether the conversation is scrolled to its newest message (or close enough).
     pub fn at_bottom(&self) -> bool {
         self.conversation_scroll >= self.max_conversation_scroll() - 8
     }
@@ -3039,7 +2761,6 @@ impl Chat {
         self.visible_len = 0;
         for (index, conversation) in self.conversations.iter().enumerate() {
             if conversation.used && (!self.unread_only || conversation.unread > 0) && matches(conversation.name(), self.search.text()) {
-                // Insertion sort by rank, highest first: sixteen entries at most.
                 let mut at = self.visible_len;
                 while at > 0 && self.conversations[self.visible[at - 1] as usize].rank < conversation.rank {
                     self.visible[at] = self.visible[at - 1];
@@ -3064,7 +2785,6 @@ impl Chat {
             Focus::Message => {
                 self.remember(Change::Type);
                 self.draft.push(c);
-                // A space ends the word: the next letter starts a new undo step.
                 if c == ' ' {
                     self.last_change = Change::Other;
                 }
@@ -3086,8 +2806,6 @@ impl Chat {
         }
     }
 
-    /// Sends the draft: the line goes to our stdout (the core will read it) and the message
-    /// appears in the open conversation.
     pub fn send(&mut self) {
         let len = self.draft.len;
         if len == 0 || !self.open {
@@ -3096,7 +2814,6 @@ impl Chat {
         if self.editing {
             return self.finish_edit();
         }
-        // An answer names the message it answers: `REPLY chat id text`, else `SEND chat text`.
         let mut reply = [0u8; ID_CAPACITY];
         let reply_len = self.replying_to().map_or(0, |quoted| {
             reply[..quoted.id_len as usize].copy_from_slice(&quoted.id[..quoted.id_len as usize]);
@@ -3125,7 +2842,6 @@ impl Chat {
         self.conversation_scroll = self.max_conversation_scroll();
     }
 
-    /// Whether a text box has the caret (the blink timer runs only then).
     pub fn editing(&self) -> bool {
         if self.dialog_open || self.call_phase != CallPhase::Idle {
             return false;
@@ -3148,7 +2864,6 @@ impl Chat {
         self.draft.anchor = state.anchor as usize;
     }
 
-    /// Notes the message box as it is now, before an edit that Ctrl+Z should be able to take back.
     fn remember(&mut self, change: Change) {
         if change == Change::Type && self.last_change == Change::Type {
             return;
@@ -3215,7 +2930,6 @@ impl Chat {
         }
     }
 
-    /// The text selected in the box that has the caret.
     fn selected_text(&self) -> &str {
         match self.focus {
             Focus::Message => self.draft.selected_text(),
@@ -3244,7 +2958,6 @@ impl Chat {
         self.clip_pending = true;
     }
 
-    /// Text the window should put on the clipboard now, if a copy or cut just happened.
     pub fn pending_copy(&mut self) -> Option<&str> {
         if !self.clip_pending {
             return None;
@@ -3253,12 +2966,10 @@ impl Chat {
         core::str::from_utf8(&self.clip[..self.clip_len]).ok()
     }
 
-    /// Whether the window should ask the clipboard for its text now (Ctrl+V).
     pub fn take_paste_request(&mut self) -> bool {
         core::mem::take(&mut self.paste_wanted)
     }
 
-    /// Text that arrived from the clipboard: typed at the caret, a line break counting as a space.
     pub fn paste(&mut self, text: &str) {
         if !self.editing() {
             return;
@@ -3274,7 +2985,6 @@ impl Chat {
         self.caret_on = true;
     }
 
-    /// The pointer is dragged over a box's text with the button held: the selection grows to `index`.
     pub fn drag_field(&mut self, message: bool, index: usize) {
         if message {
             self.draft.move_to(index, true);
@@ -3284,9 +2994,6 @@ impl Chat {
         self.caret_on = true;
     }
 
-    /// A click on a box's text at byte `index`: the caret; a second click in a row selects the word,
-    /// a third the whole text.
-    /// A click in the find bar's text box.
     pub fn click_find(&mut self, index: usize, clicks: u8) {
         self.focus = Focus::Find;
         match clicks {
@@ -3314,7 +3021,6 @@ impl Chat {
         self.caret_on = true;
     }
 
-    /// The caret of the message box or the search box, and its selection.
     pub fn message_caret(&self) -> (usize, (usize, usize)) {
         (self.draft.cursor(), self.draft.selection())
     }
@@ -3336,7 +3042,6 @@ impl Chat {
         self.edit(edit);
     }
 
-    /// Ctrl and a letter: select all, delete by word or to either end, and the clipboard.
     fn ctrl_key(&mut self, letter: char, shift: bool) {
         match letter {
             'z' if shift => self.redo(),

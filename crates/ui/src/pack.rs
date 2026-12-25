@@ -1,6 +1,3 @@
-//! Undoes tools/bakefont's `pack`: the token stream of a coverage bitmap back to its bytes.
-
-/// Paeth predictor of PNG: whichever of left, up and up-left is closest to left + up - up-left.
 fn paeth(left: u8, up: u8, up_left: u8) -> u8 {
     let (a, b, c) = (left as i32, up as i32, up_left as i32);
     let p = a + b - c;
@@ -14,7 +11,6 @@ fn paeth(left: u8, up: u8, up_left: u8) -> u8 {
     }
 }
 
-/// Undoes tools/bakefont's `pack`: turns the token stream into `stride * height` coverage bytes.
 pub fn unpack(packed: &[u8], stride: usize, out: &mut [u8]) {
     let (mut at, mut i) = (0, 0);
     let mut put = |out: &mut [u8], residual: u8| {
@@ -59,4 +55,3 @@ pub fn unpack(packed: &[u8], stride: usize, out: &mut [u8]) {
         done += count;
     }
 }
-

@@ -1,10 +1,3 @@
-//! The real connection to WhatsApp, on the `whatsapp-rust` client (Signal sessions, message
-//! decryption, history, calls) instead of a hand-made one. It speaks the same line protocol to the ui
-//! as `zapzap-core --demo` (see the ui's `handle_line`), so the ui cannot tell them apart.
-//!
-//! What reaches the ui today: the pairing QR, the connection state, incoming messages and voice calls.
-//! What the ui can ask for: send a text; place, take and end a one-to-one voice call (see `voice`).
-
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
@@ -33,64 +26,41 @@ extern "C" {
     fn mallopt(parameter: i32, value: i32) -> i32;
 }
 
-/// SQLite's page cache, per connection (its default is 512).
 const SQLITE_CACHE_KIB: u32 = 64;
 
-/// How many contacts the ui keeps at a time.
 const UI_CONTACTS: usize = 40;
 
-/// Messages of a history conversation the ui shows.
 const MESSAGES_PER_CHAT: usize = 8;
 
-/// Entries the LID/PN mapping cache may hold.
 const LID_PN_CACHE: u64 = 512;
 
-/// The ui keeps this many conversations.
 const MAX_CHATS: usize = 48;
 
-/// What the engine remembers between events.
 struct State {
     calls: Calls,
-    /// The voice call that is ringing, so the ui's "Recusar" knows what to reject.
     ringing: Option<IncomingCall>,
-    /// The call being set up or going on.
     live: Option<Live>,
-    /// Numbers the calls, so what ends late does not end the next one.
     calls_placed: u64,
-    /// The ui refers to conversations by number: the position of their JID in this list.
     chats: Vec<(Jid, String)>,
-    /// Recent messages the ui may answer: what an answer has to quote.
     recent: Vec<Quotable>,
-    /// Every saved contact's name; the ui asks for the ones that match what was typed.
     book: ContactBook,
-    /// Who reacted with what, to tell the ui a count per emoji.
     reactions: Reactions,
-    /// Chats the ui dropped: a new message brings them back.
     removed: Vec<usize>,
-    /// Conversations, messages and contacts kept on disk, like WhatsApp Web's own database.
     history: Option<Arc<ChatStore>>,
-    /// Conversations for which the phone was already asked for older messages (once each per run).
     asked_phone: Vec<usize>,
-    /// When each conversation of `chats` last had activity (Unix seconds).
     active: Vec<i64>,
-    /// The conversation the ui has open.
     viewing: Option<usize>,
 }
 
-/// A call of ours or one we took.
 struct Live {
     token: u64,
-    /// The connection's handle, once the call is set up.
     handle: Option<Arc<CallHandle>>,
-    /// The programs on the microphone and the speaker.
     _devices: voice::Devices,
     muted: bool,
 }
 
-/// How long a call of ours rings before we give up.
 const RING_SECONDS: u64 = 60;
 
-/// A message kept so that an answer to it can quote it.
 struct Quotable {
     chat: Jid,
     id: String,
@@ -99,9 +69,7 @@ struct Quotable {
     text: String,
 }
 
-/// How many messages are kept for quoting (the ui keeps 128).
 const QUOTABLE: usize = 128;
-/// Longest quoted text kept.
 const QUOTED_TEXT: usize = 200;
 
 type Shared = Arc<Mutex<State>>;
@@ -119,7 +87,6 @@ impl State {
     }
 }
 
-/// The id of the message a message answers, if it is an answer.
 fn replied_id(message: &wa::Message) -> String {
     message
         .extended_text_message
@@ -149,8 +116,6 @@ fn data_directory() -> Option<PathBuf> {
     Some(base.join("zapzap"))
 }
 
-/// The number the ui knows the chat by, adding it (and telling the ui) the first time it is seen. When all
-/// the numbers are taken, the conversation quiet for longest gives up its own, never the one that is open.
 fn chat_number(state: &mut State, jid: &Jid, name: &str, at: i64) -> Option<usize> {
     if let Some(index) = state.chats.iter().position(|(known, _)| known == jid) {
         state.active[index] = state.active[index].max(at);
@@ -183,7 +148,6 @@ fn chat_number(state: &mut State, jid: &Jid, name: &str, at: i64) -> Option<usiz
 }
 
 async fn on_message(shared: Shared, context: MessageContext) {
-    // An emoji reaction is a message of its own: it names the message it is on and carries the emoji.
     if let Some(reaction) = context.message.reaction_message.as_option() {
         let (Some(target), emoji) = (reaction.key.as_option().and_then(|key| key.id.clone()), reaction.text.clone().unwrap_or_default()) else { return };
         let mut state = shared.lock().expect("state");
@@ -193,9 +157,7 @@ async fn on_message(shared: Shared, context: MessageContext) {
         say(&state.reactions.line(chat, &target).iter().map(String::as_str).collect::<Vec<_>>());
         return;
     }
-    // A deletion for everyone is a protocol message of type REVOKE naming the message.
     if let Some(protocol) = context.message.protocol_message.as_option() {
-        // An edit carries the message it changes and the new content.
         if protocol.r#type == Some(wa::message::protocol_message::Type::MESSAGE_EDIT.into()) {
             let target = protocol.key.as_option().and_then(|key| key.id.clone());
             let text = protocol.edited_message.as_option().and_then(|edited| edited.text_content().map(str::to_string));
@@ -231,7 +193,6 @@ async fn on_message(shared: Shared, context: MessageContext) {
         String::new()
     };
     let mut state = shared.lock().expect("state");
-    // Only the other side's push name names a chat; ours would name it after ourselves.
     let name = if info.source.is_from_me || info.source.is_group { "" } else { info.push_name.as_str() };
     let Some(chat) = chat_number(&mut state, &info.source.chat, name, info.timestamp.timestamp()) else { return };
     let id = info.id.to_string();
@@ -243,27 +204,21 @@ async fn on_message(shared: Shared, context: MessageContext) {
     if let Some(media) = &media {
         say_media(&chat.to_string(), &id, media);
     }
-    // Not for what piled up while we were away.
     let age = whatsapp_rust::wacore::time::now_utc().timestamp() - info.timestamp.timestamp();
     if !info.source.is_from_me && age < NOTIFY_WITHIN_SECONDS {
         say(&["NOTIFY", &chat.to_string()]);
     }
 }
 
-/// A message older than this when it arrives raises no notification.
 const NOTIFY_WITHIN_SECONDS: i64 = 60;
 
-/// Shows a desktop notification for the last message received in `chat`. On Windows the ui flashes its
-/// taskbar button instead.
 fn notify(shared: &Shared, chat: usize) {
     #[cfg(unix)]
     {
         let state = shared.lock().expect("state");
         let Some((jid, name)) = state.chats.get(chat) else { return };
         let Some(last) = state.recent.iter().rev().find(|known| known.chat == *jid && !known.from_me) else { return };
-        // The body is markup to some notification servers: other people's text must stay text.
         let body = last.text.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;");
-        // No shell, and `--` ends the options: a name or a text cannot turn into either.
         if let Ok(mut child) = std::process::Command::new("notify-send").args(["--app-name=ZapZap", "--", name.as_str(), body.as_str()]).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).spawn() {
             std::thread::spawn(move || child.wait());
         }
@@ -272,12 +227,10 @@ fn notify(shared: &Shared, chat: usize) {
     let _ = (shared, chat);
 }
 
-/// Tells the ui that message `id` of chat `chat` carries `media` (`MEDIA` follows the `MSG`/`PAST` line).
 fn say_media(chat: &str, id: &str, media: &Media) {
     say(&["MEDIA", chat, id, &media.kind.to_string(), &media.width.to_string(), &media.height.to_string(), &media.label]);
 }
 
-/// What the ui needs of a history conversation: it keeps few, and each with only its last messages.
 struct Recent {
     timestamp: u64,
     jid: Jid,
@@ -286,7 +239,6 @@ struct Recent {
     messages: Vec<HistoryMessage>,
 }
 
-/// A message of a history conversation, oldest first.
 struct HistoryMessage {
     from_me: bool,
     at: u64,
@@ -294,12 +246,10 @@ struct HistoryMessage {
     reply: String,
     text: String,
     media: Option<Media>,
-    /// Who wrote it, in a group and when it was not us: the account, and the name to show.
     sender: Option<Jid>,
     who: String,
 }
 
-/// The name of a group participant known only by their account: the phone number, when it is one.
 fn number_of(jid: &Jid) -> String {
     if jid.is_pn() {
         format!("+{}", jid.user)
@@ -308,14 +258,12 @@ fn number_of(jid: &Jid) -> String {
     }
 }
 
-/// Tells the ui who wrote message `id` of a group (`WHO` follows the `MSG`/`PAST` line).
 fn say_who(chat: &str, id: &str, who: &str) {
     if !who.is_empty() {
         say(&["WHO", chat, id, who]);
     }
 }
 
-/// Names the senders of group messages: the saved contact, else the number.
 async fn name_senders(store: &ChatStore, client: Option<&Arc<Client>>, messages: &mut [HistoryMessage]) {
     for message in messages {
         if let Some(sender) = &message.sender {
@@ -324,8 +272,6 @@ async fn name_senders(store: &ChatStore, client: Option<&Arc<Client>>, messages:
     }
 }
 
-/// Reads a history-sync chunk one conversation at a time (never the whole inflated blob at once, which
-/// can be tens of MB) and keeps only the conversations and messages the ui can show.
 fn recent_from_history(sync: &whatsapp_rust::wacore::types::events::LazyHistorySync) -> Vec<Recent> {
     let mut stream = sync.stream();
     let mut kept: Vec<Recent> = Vec::new();
@@ -335,7 +281,6 @@ fn recent_from_history(sync: &whatsapp_rust::wacore::types::events::LazyHistoryS
             continue;
         }
         let timestamp = conversation.conversation_timestamp.or(conversation.last_msg_timestamp).unwrap_or(0);
-        // Not among the freshest already kept: skip the work of reading its messages.
         if kept.len() >= MAX_CHATS && kept.iter().all(|other| other.timestamp >= timestamp) {
             continue;
         }
@@ -372,7 +317,6 @@ fn recent_from_history(sync: &whatsapp_rust::wacore::types::events::LazyHistoryS
     kept
 }
 
-/// Shows the conversations of a history chunk that the ui does not know yet.
 fn show_history(state: &mut State, recents: Vec<Recent>, own: Option<Jid>) {
     for recent in recents {
         if state.chats.len() >= MAX_CHATS || state.chats.iter().any(|(jid, _)| *jid == recent.jid) {
@@ -388,7 +332,6 @@ fn show_history(state: &mut State, recents: Vec<Recent>, own: Option<Jid>) {
         let last = recent.messages.last().map_or(recent.timestamp, |message| message.at);
         say(&["CHAT", &chat, &recent.unread.min(255).to_string(), &clock_at(last as i64), &shown, ""]);
         for message in &recent.messages {
-            // Outside groups the sender is us or the chat itself.
             let sender = if message.from_me { own.clone().unwrap_or_else(|| recent.jid.clone()) } else { message.sender.clone().unwrap_or_else(|| recent.jid.clone()) };
             state.remember(&recent.jid, &message.id, &sender, message.from_me, &message.text);
             say(&["MSG", &chat, if message.from_me { "1" } else { "0" }, "0", &stamp_at(message.at as i64), &message.id, &message.reply, &message.text]);
@@ -397,12 +340,10 @@ fn show_history(state: &mut State, recents: Vec<Recent>, own: Option<Jid>) {
                 say_media(&chat, &message.id, media);
             }
         }
-        // Once the ui is live each incoming message counts as unread; these are old, so say the count again.
         say(&["CHAT", &chat, &recent.unread.min(255).to_string(), &clock_at(last as i64), &shown, ""]);
     }
 }
 
-/// What a message without text shows in a conversation: its kind in a word.
 fn kind_label(kind: &whatsapp_rust_chat_store::MessageKind) -> Option<&'static str> {
     use whatsapp_rust_chat_store::MessageKind as Kind;
     Some(match kind {
@@ -418,7 +359,6 @@ fn kind_label(kind: &whatsapp_rust_chat_store::MessageKind) -> Option<&'static s
     })
 }
 
-/// A stored message as the ui shows it: its text, else its kind in a word; deleted ones say so.
 fn history_message(message: whatsapp_rust_chat_store::StoredMessage) -> Option<HistoryMessage> {
     let media = message.message.as_deref().and_then(media_of).filter(|_| !message.revoked);
     let text = if message.revoked {
@@ -440,8 +380,6 @@ fn history_message(message: whatsapp_rust_chat_store::StoredMessage) -> Option<H
     })
 }
 
-/// The embedded preview of message `id`, as `THUMB` and one `THUMBROW` per row of pixels (each row is
-/// hex of RGB565, small enough for one protocol line); `THUMBFAIL` when there is none.
 async fn send_thumbnail(shared: &Shared, chat: usize, id: &str) {
     let number = chat.to_string();
     let (store, jid) = {
@@ -450,7 +388,6 @@ async fn send_thumbnail(shared: &Shared, chat: usize, id: &str) {
     };
     let found = match (store, jid) {
         (Some(store), Some(jid)) => {
-            // What just arrived may still be on its way to the disk.
             let _ = store.flush().await;
             store.message(&jid, id).await.ok().flatten()
         }
@@ -468,11 +405,8 @@ async fn send_thumbnail(shared: &Shared, chat: usize, id: &str) {
     }
 }
 
-/// How many older messages one `OLDER` brings.
 const OLDER_PAGE: i64 = 16;
 
-/// The ui scrolled to the top of chat `chat`: sends the messages before `id` that are on disk, newest
-/// first (each goes before the conversation's first, so they end up in order), or asks the phone for more.
 async fn send_older(shared: &Shared, client: &Arc<Client>, chat: usize, id: &str) {
     let (store, jid) = {
         let state = shared.lock().expect("state");
@@ -506,8 +440,6 @@ async fn send_older(shared: &Shared, client: &Arc<Client>, chat: usize, id: &str
         say(&["PASTEND", &number, "1"]);
         return;
     }
-    // Nothing older on disk: ask the phone, once per conversation, for the messages before this one.
-    // They arrive as a history sync, land on disk, and the next scroll to the top finds them.
     {
         let mut state = shared.lock().expect("state");
         if state.asked_phone.contains(&chat) {
@@ -524,7 +456,6 @@ async fn send_older(shared: &Shared, client: &Arc<Client>, chat: usize, id: &str
     say(&["PASTEND", &number, if asked.is_ok() { "1" } else { "0" }]);
 }
 
-/// The conversations kept on disk, freshest first, each with its last messages, as the ui shows them.
 async fn stored_history(store: &ChatStore, client: Option<&Arc<Client>>) -> Vec<Recent> {
     let chats = match store.chats(false, MAX_CHATS as i64).await {
         Ok(chats) => chats,
@@ -554,8 +485,6 @@ async fn stored_history(store: &ChatStore, client: Option<&Arc<Client>>) -> Vec<
     recents
 }
 
-/// The name a conversation shows: the one it was stored with, else the contact's, else (for someone
-/// known by a LID) the contact behind the phone number, else the number itself.
 async fn display_name(store: &ChatStore, client: Option<&Arc<Client>>, jid: &Jid, stored: Option<String>) -> String {
     let usable = |name: Option<String>| name.filter(|name| !name.trim().is_empty());
     let contact_name = |contact: whatsapp_rust_chat_store::ContactEntry| usable([contact.full_name, contact.first_name, contact.push_name, contact.business_name].into_iter().flatten().find(|name| !name.trim().is_empty()));
@@ -588,8 +517,6 @@ async fn display_name(store: &ChatStore, client: Option<&Arc<Client>>, jid: &Jid
     }
 }
 
-/// Shows what is on disk when the connection comes up: the ui starts over, so the numbers do too. The reset
-/// happens under the same lock as the reload, so no message can take a number in between.
 async fn load_history(shared: &Shared, client: &Arc<Client>) {
     let store = shared.lock().expect("state").history.clone();
     let recents = match store {
@@ -666,11 +593,9 @@ async fn on_event(shared: Shared, event: Arc<whatsapp_rust::wacore::types::event
                     tell_ui(out.lines);
                 }
             }
-            // What the other side did with a call of ours, or did to end one.
             CallAction::Accept { .. } if is_live(&state, call.action.call_id()) => {
                 tell_ui(state.calls.handle(CallEvent::PeerAnswered, &audio_state()).lines);
             }
-            // A busy device speaks for itself only: the others may still answer.
             CallAction::Reject { reason, .. } if reason.as_deref() != Some("busy") && is_live(&state, call.action.call_id()) => {
                 finish_call(&mut state, "Chamada recusada");
             }
@@ -701,8 +626,6 @@ async fn on_event(shared: Shared, event: Arc<whatsapp_rust::wacore::types::event
     }
 }
 
-/// Sends `text` to a chat, quoting the message `quoted` if it is given and still remembered, and tells the
-/// ui the id the new message got.
 async fn send_text(shared: &Shared, client: &Arc<Client>, chat: usize, text: String, quoted: Option<String>) {
     let (jid, context) = {
         let state = shared.lock().expect("state");
@@ -740,7 +663,6 @@ async fn send_text(shared: &Shared, client: &Arc<Client>, chat: usize, text: Str
     }
 }
 
-/// Reacts with `emoji` (empty takes the reaction back) to the remembered message `id` of a chat.
 async fn send_reaction(shared: &Shared, client: &Arc<Client>, chat: usize, id: &str, emoji: String) {
     let target = {
         let state = shared.lock().expect("state");
@@ -772,12 +694,10 @@ async fn send_reaction(shared: &Shared, client: &Arc<Client>, chat: usize, id: &
     say(&state.reactions.line(chat, id).iter().map(String::as_str).collect::<Vec<_>>());
 }
 
-/// Whether `call_id` names the call that is going on (one still being set up has no id yet).
 fn is_live(state: &State, call_id: &str) -> bool {
     state.live.as_ref().is_some_and(|live| live.handle.as_ref().is_some_and(|handle| handle.call_id() == call_id))
 }
 
-/// Ends the call on our side (the other side already knows): devices closed, the ui told.
 fn finish_call(state: &mut State, reason: &str) {
     if let Some(live) = state.live.take() {
         if let Some(handle) = live.handle {
@@ -787,13 +707,11 @@ fn finish_call(state: &mut State, reason: &str) {
     }
 }
 
-/// The account a call to `name` goes to: a conversation or a contact of that name, or a phone number.
 async fn find_to_call(shared: &Shared, client: &Arc<Client>, name: &str) -> Option<Jid> {
     let known = {
         let state = shared.lock().expect("state");
         let mut same = state.chats.iter().filter(|(jid, shown)| shown == name && !jid.is_group());
         let first = same.next().map(|(jid, _)| jid.clone());
-        // Two people by one name: ringing the wrong one is worse than not ringing.
         if same.next().is_some() {
             return None;
         }
@@ -810,7 +728,6 @@ async fn find_to_call(shared: &Shared, client: &Arc<Client>, name: &str) -> Opti
     found.into_iter().find(|entry| entry.is_registered).map(|entry| entry.jid.to_non_ad())
 }
 
-/// Opens the microphone and the speaker for a new call and notes it as the current one.
 #[allow(clippy::type_complexity)]
 fn open_call(state: &mut State) -> Option<(u64, async_channel::Receiver<Vec<i16>>, async_channel::Sender<Vec<i16>>)> {
     match voice::open() {
@@ -828,8 +745,6 @@ fn open_call(state: &mut State) -> Option<(u64, async_channel::Receiver<Vec<i16>
     }
 }
 
-/// Keeps the handle of the call numbered `token` and watches for its end. A call hung up while it was
-/// being set up is ended now.
 fn adopt_call(shared: &Shared, client: &Arc<Client>, token: u64, handle: CallHandle) {
     let handle = Arc::new(handle);
     {
@@ -856,7 +771,6 @@ fn adopt_call(shared: &Shared, client: &Arc<Client>, token: u64, handle: CallHan
     });
 }
 
-/// The call numbered `token` could not be set up.
 fn call_setup_failed(shared: &Shared, token: u64, error: impl std::fmt::Display) {
     eprintln!("call failed: {error}");
     let mut state = shared.lock().expect("state");
@@ -867,7 +781,6 @@ fn call_setup_failed(shared: &Shared, token: u64, error: impl std::fmt::Display)
     }
 }
 
-/// Rings `jid`. Set up on a task of its own, so that hanging up is not kept waiting.
 fn place_call(shared: &Shared, client: &Arc<Client>, jid: Jid, name: String) {
     let mut state = shared.lock().expect("state");
     let out = state.calls.handle(CallEvent::Dial(name), &audio_state());
@@ -892,7 +805,6 @@ fn place_call(shared: &Shared, client: &Arc<Client>, jid: Jid, name: String) {
             if !state.live.as_ref().is_some_and(|live| live.token == token) {
                 return;
             }
-            // Only a call still ringing answers to the timeout.
             let out = state.calls.handle(CallEvent::RingTimeout, &audio_state());
             if out.lines.is_empty() {
                 return;
@@ -906,7 +818,6 @@ fn place_call(shared: &Shared, client: &Arc<Client>, jid: Jid, name: String) {
     });
 }
 
-/// Takes the call that is ringing.
 fn answer_call(shared: &Shared, client: &Arc<Client>) {
     let mut state = shared.lock().expect("state");
     let Some(call) = state.ringing.take() else { return };
@@ -917,7 +828,6 @@ fn answer_call(shared: &Shared, client: &Arc<Client>) {
     let (shared, client) = (shared.clone(), client.clone());
     tokio::spawn(async move {
         let Some((token, microphone, speaker)) = opened else {
-            // No sound here: let the caller know rather than ring on.
             if let Err(error) = client.voip().reject(&call).await {
                 eprintln!("reject failed: {error}");
             }
@@ -930,7 +840,6 @@ fn answer_call(shared: &Shared, client: &Arc<Client>) {
     });
 }
 
-/// Tells the other side the call is over and closes our end.
 async fn end_on_wire(client: &Arc<Client>, handle: &CallHandle) {
     if let Err(error) = client.voip().terminate(handle.call_id(), &handle.peer_jid(), handle.call_creator()).await {
         eprintln!("terminate failed: {error}");
@@ -938,7 +847,6 @@ async fn end_on_wire(client: &Arc<Client>, handle: &CallHandle) {
     handle.hangup().await;
 }
 
-/// The ui's "Recusar" and "Desligar".
 async fn hang_up(shared: &Shared, client: &Arc<Client>) {
     let (ringing, live) = {
         let mut state = shared.lock().expect("state");
@@ -955,7 +863,6 @@ async fn hang_up(shared: &Shared, client: &Arc<Client>) {
     }
 }
 
-/// What the ui typed, one command at a time.
 async fn serve_commands(shared: Shared, client: Arc<Client>, mut commands: mpsc::UnboundedReceiver<Command>) {
     while let Some(command) = commands.recv().await {
         match command {
@@ -1055,7 +962,6 @@ async fn serve_commands(shared: Shared, client: Arc<Client>, mut commands: mpsc:
                         Err(error) => eprintln!("contacts failed: {error}"),
                     }
                 }
-                // Only the matches stay in memory, with the ids that let the ui open a conversation.
                 let found: Vec<(String, Option<String>)> = all.search(&query, UI_CONTACTS).into_iter().map(|name| (name.to_string(), all.id_of(name).map(str::to_string))).collect();
                 drop(all);
                 let mut state = shared.lock().expect("state");
@@ -1069,10 +975,8 @@ async fn serve_commands(shared: Shared, client: Arc<Client>, mut commands: mpsc:
             Command::OpenChat { name } => {
                 let is_number = name.len() >= 8 && name.bytes().all(|b| b.is_ascii_digit());
                 let (jid, shown) = if name.is_empty() {
-                    // An empty name is the conversation with ourselves.
                     (client.pn().map(|own| own.to_non_ad()), "Você".to_string())
                 } else if is_number {
-                    // A phone number: the server says which account it is (or that there is none).
                     match client.contacts().is_on_whatsapp(&[Jid::pn(name.as_str())]).await {
                         Ok(found) => match found.into_iter().find(|entry| entry.is_registered) {
                             Some(entry) => (Some(entry.jid.to_non_ad()), format!("+{name}")),
@@ -1124,7 +1028,6 @@ async fn serve_commands(shared: Shared, client: Arc<Client>, mut commands: mpsc:
         }
     }
     hang_up(&shared, &client).await;
-    // The ui closed the pipe (on Windows nothing else would end this process).
     let history = shared.lock().expect("state").history.clone();
     if let Some(history) = history {
         let _ = history.flush().await;
@@ -1132,10 +1035,8 @@ async fn serve_commands(shared: Shared, client: Arc<Client>, mut commands: mpsc:
     std::process::exit(0);
 }
 
-/// Left in the data folder when the phone unlinks this device: the next start pairs from scratch.
 const UNLINKED: &str = "unlinked";
 
-/// The folder holds the account's keys and messages: only its owner gets in.
 fn make_private(directory: &std::path::Path) -> std::io::Result<()> {
     #[cfg(unix)]
     {
@@ -1153,7 +1054,6 @@ fn lock_instance(directory: &std::path::Path) -> Option<std::fs::File> {
     Some(file)
 }
 
-/// Renames the database of an unlinked session to `*.old` (replacing the previous one) rather than deleting it.
 fn set_aside_unlinked(directory: &std::path::Path) -> std::io::Result<()> {
     let marker = directory.join(UNLINKED);
     if !marker.exists() {
@@ -1186,10 +1086,8 @@ async fn run() {
         say(&["NOTICE", "Não foi possível proteger a pasta de dados do ZapZap."]);
         return;
     }
-    // Two processes on one set of keys corrupt the encryption sessions. The lock lasts as long as `run`.
     let Some(_lock) = lock_instance(&directory) else {
         say(&["NOTICE", "O ZapZap já está aberto."]);
-        // Stay until the window closes, so the notice can be read.
         let from_ui = commands();
         while from_ui.recv().is_ok() {}
         return;
@@ -1201,7 +1099,6 @@ async fn run() {
     }
     say(&["NOTICE", "Conectando ao WhatsApp..."]);
     let database = directory.join("whatsapp.db");
-    // A small page cache: the store holds a few keys and sessions, not a big database.
     let config = whatsapp_rust::store::SqliteStoreConfig { cache_size_kib: SQLITE_CACHE_KIB, ..Default::default() };
     let store = match SqliteStore::with_config(&database.to_string_lossy(), config).await {
         Ok(store) => store,
@@ -1224,8 +1121,6 @@ async fn run() {
     let unlinked_marker = directory.join(UNLINKED);
     let bot = Bot::builder()
         .with_backend(store)
-        // The LID/PN cache is unbounded by default and held thousands of contacts (about 4 MiB); the rest is
-        // read from the database on demand.
         .with_cache_config(whatsapp_rust::CacheConfig { lid_pn_cache: whatsapp_rust::CacheEntryConfig::new(None, LID_PN_CACHE), ..Default::default() })
         .on_qr_code(|code, _timeout| async move { say(&["QR", &code]) })
         .on_connected(move |client| {
@@ -1271,7 +1166,6 @@ async fn run() {
         }
     };
 
-    // The ui's lines arrive on a thread of their own (stdin blocks); hand them to the async side.
     let (sender, receiver) = mpsc::unbounded_channel();
     let from_ui = commands();
     std::thread::spawn(move || {
@@ -1281,16 +1175,11 @@ async fn run() {
             }
         }
     });
-    // What arrives and what syncs is written to disk as it happens; the subscription lives as long as `run`.
     let _history_subscription = history.as_ref().map(|history| bot.client().subscribe_handler(history.handler()));
     tokio::spawn(serve_commands(shared, bot.client(), receiver));
-    // The resident set follows what the process actually executes (`trim::keep_trimmed`); the heap is
-    // handed back here.
     tokio::spawn(async {
         loop {
             tokio::time::sleep(std::time::Duration::from_secs(5)).await;
-            // The history sync leaves the allocator holding tens of megabytes it no longer uses.
-            // SAFETY: `malloc_trim` only hands free heap pages back to the kernel.
             #[cfg(all(target_os = "linux", target_env = "gnu"))]
             unsafe {
                 malloc_trim(0)
@@ -1429,7 +1318,6 @@ mod tests {
 
     #[test]
     fn last_seen_says_today_yesterday_or_the_date() {
-        // 2026-09-20 12:00 Brasilia = 15:00 UTC.
         let now = 1_789_916_400;
         assert_eq!(last_seen_text(now, now - 3 * 3600), "visto por último hoje às 09:00");
         assert_eq!(last_seen_text(now, now - 26 * 3600), "visto por último ontem às 10:00");

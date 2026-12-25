@@ -1,13 +1,8 @@
-//! What a message carries besides text (photo, video, voice, document, sticker), reduced to what the ui
-//! draws: a kind, the size for the box, a short label, and the tiny preview picture WhatsApp embeds.
-
 use whatsapp_rust::prelude::*;
 use whatsapp_rust::wacore::proto_helpers::MessageExt;
 
-/// The largest side of a preview sent to the ui, in pixels.
 pub const THUMB_SIDE: usize = 48;
 
-/// Kinds as the ui numbers them (`MEDIA` line).
 pub const IMAGE: u8 = 1;
 pub const VIDEO: u8 = 2;
 pub const AUDIO: u8 = 3;
@@ -19,7 +14,6 @@ pub struct Media {
     pub kind: u8,
     pub width: u32,
     pub height: u32,
-    /// A file name, or a duration such as "0:12".
     pub label: String,
     pub caption: String,
 }
@@ -28,7 +22,6 @@ fn duration(seconds: u32) -> String {
     format!("{}:{:02}", seconds / 60, seconds % 60)
 }
 
-/// The media in `message`, if it is one (wrappers such as "view once" or "ephemeral" are looked through).
 pub fn media_of(message: &wa::Message) -> Option<Media> {
     let base = message.get_base_message();
     if let Some(image) = base.image_message.as_option() {
@@ -50,7 +43,6 @@ pub fn media_of(message: &wa::Message) -> Option<Media> {
     None
 }
 
-/// The embedded preview of a photo, video or document.
 pub fn thumbnail_of(message: &wa::Message) -> Option<&[u8]> {
     let base = message.get_base_message();
     let bytes = base
@@ -62,7 +54,6 @@ pub fn thumbnail_of(message: &wa::Message) -> Option<&[u8]> {
     (!bytes.is_empty()).then_some(bytes)
 }
 
-/// A preview in RGB565, at most `THUMB_SIDE` on a side: (width, height, rows of little-endian pixels).
 pub fn decode_thumbnail(jpeg: &[u8]) -> Option<(usize, usize, Vec<u8>)> {
     let mut decoder = jpeg_decoder::Decoder::new(jpeg);
     let pixels = decoder.decode().ok()?;
@@ -81,7 +72,6 @@ pub fn decode_thumbnail(jpeg: &[u8]) -> Option<(usize, usize, Vec<u8>)> {
     let mut out = Vec::with_capacity(out_w * out_h * 2);
     for y in 0..out_h {
         for x in 0..out_w {
-            // The average of the block of source pixels this one stands for.
             let mut sum = [0u32; 3];
             let mut count = 0;
             for sy in y * scale..((y + 1) * scale).min(height) {
@@ -112,7 +102,6 @@ mod tests {
         assert_eq!(duration(75), "1:15");
     }
 
-    /// A 100 by 60 JPEG that fades from red (top) to blue (bottom).
     const GRADIENT: &[u8] = &[255, 216, 255, 224, 0, 16, 74, 70, 73, 70, 0, 1, 1, 0, 0, 0, 0, 0, 0, 0, 255, 219, 0, 67, 0, 20, 14, 15, 18, 15, 13, 20, 18, 16, 18, 23, 21, 20, 24, 30, 50, 33, 30, 28, 28, 30, 61, 44, 46, 36, 50, 73, 64, 76, 75, 71, 64, 70, 69, 80, 90, 115, 98, 80, 85, 109, 86, 69, 70, 100, 136, 101, 109, 119, 123, 129, 130, 129, 78, 96, 141, 151, 140, 125, 150, 115, 126, 129, 124, 255, 219, 0, 67, 1, 21, 23, 23, 30, 26, 30, 59, 33, 33, 59, 124, 83, 70, 83, 124, 124, 124, 124, 124, 124, 124, 124, 124, 124, 124, 124, 124, 124, 124, 124, 124, 124, 124, 124, 124, 124, 124, 124, 124, 124, 124, 124, 124, 124, 124, 124, 124, 124, 124, 124, 124, 124, 124, 124, 124, 124, 124, 124, 124, 124, 124, 124, 124, 124, 255, 192, 0, 17, 8, 0, 60, 0, 100, 3, 1, 34, 0, 2, 17, 1, 3, 17, 1, 255, 196, 0, 22, 0, 1, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2, 5, 255, 196, 0, 21, 16, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 17, 255, 196, 0, 23, 1, 1, 1, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 4, 5, 6, 255, 196, 0, 23, 17, 1, 1, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 19, 1, 18, 255, 218, 0, 12, 3, 1, 0, 2, 17, 3, 17, 0, 63, 0, 201, 165, 77, 42, 121, 58, 154, 42, 149, 52, 164, 138, 42, 149, 52, 164, 138, 42, 149, 52, 164, 138, 42, 149, 52, 164, 138, 42, 149, 52, 164, 138, 42, 137, 161, 34, 136, 165, 69, 43, 74, 72, 40, 186, 84, 82, 146, 40, 186, 84, 82, 146, 40, 186, 84, 82, 146, 40, 186, 84, 82, 146, 40, 186, 84, 82, 146, 40, 186, 34, 132, 138, 38, 149, 20, 173, 25, 32, 162, 233, 81, 74, 72, 162, 233, 81, 74, 72, 162, 233, 81, 74, 72, 162, 233, 81, 74, 72, 162, 233, 81, 74, 72, 162, 232, 138, 18, 40, 154, 84, 141, 25, 226, 14, 245, 84, 169, 9, 225, 222, 170, 149, 33, 60, 59, 213, 82, 164, 39, 135, 122, 170, 84, 132, 240, 239, 85, 74, 144, 158, 29, 234, 168, 144, 158, 29, 235, 255, 217];
 
     #[test]
@@ -121,7 +110,6 @@ mod tests {
         assert!(width <= THUMB_SIDE && height <= THUMB_SIDE);
         assert_eq!((width, height), (33, 20));
         assert_eq!(pixels.len(), width * height * 2);
-        // Red at the top, blue at the bottom.
         let pixel = |row: usize| u16::from_le_bytes([pixels[row * width * 2], pixels[row * width * 2 + 1]]);
         assert!(pixel(0) >> 11 > pixel(height - 1) >> 11);
         assert!(pixel(0) & 31 < pixel(height - 1) & 31);

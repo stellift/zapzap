@@ -1,8 +1,3 @@
-//! The address book the ui asks about. The ui keeps room for a few dozen contacts only; the whole book
-//! lives here and the ui asks for the names that match what the user typed (`CONTACTS query`), so its
-//! memory does not grow with the number of contacts.
-
-/// Letters folded to lowercase ASCII, the way the ui matches: case and accents do not count.
 fn fold(c: char) -> char {
     match c {
         'á' | 'à' | 'â' | 'ã' | 'Á' | 'À' | 'Â' | 'Ã' => 'a',
@@ -15,7 +10,6 @@ fn fold(c: char) -> char {
     }
 }
 
-/// Numbers and symbols come before the letters, then names in alphabetical order without accents.
 fn sort_key(name: &str) -> (bool, String) {
     let folded: String = name.chars().map(fold).collect();
     (folded.chars().next().is_some_and(|c| c.is_ascii_lowercase()), folded)
@@ -28,8 +22,6 @@ fn matches(name: &str, query: &str) -> bool {
 
 #[derive(Default)]
 pub struct ContactBook {
-    /// Sorted by `sort_key`, one entry per name, with whatever identifies the contact to the connection
-    /// (its JID) when that is known.
     entries: Vec<(String, Option<String>)>,
 }
 
@@ -38,12 +30,10 @@ impl ContactBook {
         Self::default()
     }
 
-    /// Adds `name`; a name already there, or an empty one, changes nothing.
     pub fn insert(&mut self, name: &str) {
         self.insert_with_id(name, None);
     }
 
-    /// Like `insert`, and remembers `id` for the name when it had none.
     pub fn insert_with_id(&mut self, name: &str, id: Option<&str>) {
         let name = name.trim();
         if name.is_empty() || name.contains(['\t', '\n']) {
@@ -60,7 +50,6 @@ impl ContactBook {
         }
     }
 
-    /// What identifies the contact called exactly `name`, if it is known.
     pub fn id_of(&self, name: &str) -> Option<&str> {
         self.entries.iter().find(|(known, _)| known == name).and_then(|(_, id)| id.as_deref())
     }
@@ -73,7 +62,6 @@ impl ContactBook {
         self.entries.is_empty()
     }
 
-    /// The first `limit` names, in order, that contain `query`.
     pub fn search(&self, query: &str, limit: usize) -> Vec<&str> {
         self.entries.iter().map(|(name, _)| name.as_str()).filter(|name| matches(name, query)).take(limit).collect()
     }

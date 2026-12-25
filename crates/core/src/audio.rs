@@ -1,13 +1,8 @@
-//! What the machine can do with sound. A call needs a microphone and a speaker; when there is none,
-//! the ui says so before ringing anyone (WhatsApp Web does the same).
-
 use std::fs;
 use std::path::Path;
 
-/// Setting this to anything forces "no audio", to try the ui's message box on a machine that has it.
 pub const NO_AUDIO_VARIABLE: &str = "ZAPZAP_NO_AUDIO";
 
-/// Whether some ALSA device with the given suffix (`c` capture, `p` playback) can be opened.
 fn device_openable(directory: &Path, suffix: char) -> bool {
     let Ok(entries) = fs::read_dir(directory) else { return false };
     entries.flatten().any(|entry| {

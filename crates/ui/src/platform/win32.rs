@@ -1,6 +1,3 @@
-//! The window on Win32: GDI puts the pixels, the window procedure turns messages into `Event`s.
-//! The system composes dead keys, so typed characters arrive whole.
-
 use core::ffi::c_void;
 use core::ptr::{null, null_mut};
 
@@ -117,33 +114,26 @@ const WS_VISIBLE: u32 = 0x1000_0000;
 const CW_USEDEFAULT: i32 = i32::MIN;
 const CF_UNICODETEXT: u32 = 13;
 const GMEM_MOVEABLE: u32 = 2;
-/// The clipboard holds at most a message's worth of text.
 const CLIPBOARD_BYTES: usize = 2048;
 
 const QUEUE: usize = 64;
 
-/// What the window procedure has seen and `next_event` has not handed out. Only the ui thread touches
-/// it: the procedure runs inside this thread's `PeekMessageW` and `DispatchMessageW`.
 struct Inbox {
     events: [Option<Event>; QUEUE],
     head: usize,
     len: usize,
-    /// The first half of a character outside the basic plane.
     surrogate: u16,
     cursor: Handle,
 }
 
 static mut INBOX: Inbox = Inbox { events: [const { None }; QUEUE], head: 0, len: 0, surrogate: 0, cursor: 0 };
 
-/// # Safety
-/// Only from the ui thread, and the reference must not live across a call into user32.
 unsafe fn inbox() -> &'static mut Inbox {
     &mut *core::ptr::addr_of_mut!(INBOX)
 }
 
 unsafe fn queue(event: Event) {
     let inbox = inbox();
-    // Full only if the pointer moved a great deal while the ui was busy: the newest is dropped.
     if inbox.len < QUEUE {
         inbox.events[(inbox.head + inbox.len) % QUEUE] = Some(event);
         inbox.len += 1;
@@ -165,12 +155,10 @@ unsafe fn down(key: i32) -> bool {
     GetKeyState(key) < 0
 }
 
-/// The keys that do not type a character, and Ctrl with a letter.
 unsafe fn key_down(virtual_key: u32) -> Option<Key> {
     let (shift, ctrl, alt) = (down(0x10), down(0x11), down(0x12));
     let edit = |key| Key::Edit { key, shift, ctrl };
     Some(match virtual_key {
-        // AltGr is Ctrl and Alt: it types characters, it is not a command.
         0x41..=0x5a if ctrl && !alt => Key::Ctrl((virtual_key as u8 + 32) as char, shift),
         0x08 if ctrl => edit(EditKey::Backspace),
         0x08 => Key::Backspace,
@@ -190,7 +178,6 @@ unsafe fn key_down(virtual_key: u32) -> Option<Key> {
     })
 }
 
-/// A UTF-16 unit from `WM_CHAR`; control characters were already handled as keys.
 unsafe fn typed(unit: u16) {
     if (0xd800..0xdc00).contains(&unit) {
         inbox().surrogate = unit;
@@ -246,7 +233,6 @@ unsafe extern "system" fn procedure(window: Handle, message: u32, wparam: usize,
             ScreenToClient(window, &mut at);
             queue(Event::Scroll { x: at[0], y: at[1], down: ((wparam >> 16) as i16) < 0 });
         }
-        // Over the client area we choose the cursor; the borders keep the system's.
         WM_SETCURSOR if lparam as u16 == 1 => {
             SetCursor(inbox().cursor);
             return 1;
@@ -256,14 +242,12 @@ unsafe extern "system" fn procedure(window: Handle, message: u32, wparam: usize,
     0
 }
 
-/// `IDC_ARROW`, `IDC_IBEAM` and `IDC_HAND`.
 fn system_cursor(cursor: Cursor) -> Handle {
     let name = match cursor {
         Cursor::Arrow => 32512,
         Cursor::Text => 32513,
         Cursor::Pointer => 32649,
     };
-    // SAFETY: a stock cursor.
     unsafe { LoadCursorW(0, name) }
 }
 
@@ -275,8 +259,6 @@ pub struct Window {
 }
 
 impl Window {
-    /// # Safety
-    /// Call once, from the thread that will run the window.
     pub unsafe fn new(_envp: *const *const u8, title: &[u8], width: u32, height: u32) -> Self {
         sys::start_core();
         let instance = GetModuleHandleW(null());
@@ -306,7 +288,6 @@ impl Window {
         if RegisterClassExW(&class) == 0 {
             sys::exit(1);
         }
-        // The size asked for is that of the client area.
         let mut frame = [0, 0, width as i32, height as i32];
         AdjustWindowRect(&mut frame, WS_OVERLAPPEDWINDOW, 0);
         let handle = CreateWindowExW(0, class_name.as_ptr(), wide_title.as_ptr(), WS_OVERLAPPEDWINDOW | WS_VISIBLE, CW_USEDEFAULT, CW_USEDEFAULT, frame[2] - frame[0], frame[3] - frame[1], 0, 0, instance, null());
@@ -316,10 +297,8 @@ impl Window {
         Window { handle, shown_cursor: Cursor::Arrow, pasted: [0; CLIPBOARD_BYTES], pasted_len: 0 }
     }
 
-    /// The next thing that happened; a `Resize(0, 0)`, which the ui ignores, when there is nothing.
     pub fn next_event(&mut self) -> Event {
         loop {
-            // SAFETY: ui thread; no reference into the inbox is held across the message calls.
             unsafe {
                 if let Some(event) = take() {
                     return event;
@@ -339,7 +318,6 @@ impl Window {
     }
 
     pub fn has_pending(&self) -> bool {
-        // SAFETY: ui thread; `PM_NOREMOVE` only looks.
         unsafe {
             let mut message: Message = core::mem::zeroed();
             inbox().len > 0 || PeekMessageW(&mut message, 0, 0, 0, 0) != 0
@@ -351,9 +329,7 @@ impl Window {
     }
 
     pub fn present(&mut self, pixels: &[u32], width: u32, y: u32, rows: u32) {
-        // A negative height: the first row is the top one.
         let info = BitmapInfoHeader { size: size_of::<BitmapInfoHeader>() as u32, width: width as i32, height: -(rows as i32), planes: 1, bit_count: 32, compression: 0, size_image: 0, pixels_per_meter: [0; 2], colors: [0; 2] };
-        // SAFETY: `pixels` holds `width * rows` values.
         unsafe {
             let dc = GetDC(self.handle);
             SetDIBitsToDevice(dc, 0, y as i32, width, rows, 0, 0, 0, rows, pixels.as_ptr().cast(), &info, 0);
@@ -364,7 +340,6 @@ impl Window {
     pub fn show_cursor(&mut self, cursor: Cursor) {
         if cursor != self.shown_cursor {
             self.shown_cursor = cursor;
-            // SAFETY: ui thread.
             unsafe {
                 let handle = system_cursor(cursor);
                 inbox().cursor = handle;
@@ -375,7 +350,6 @@ impl Window {
 
     pub fn copy(&mut self, text: &str) {
         let units = text.encode_utf16().count();
-        // SAFETY: the block holds `units + 1` values; the clipboard owns it once it is accepted.
         unsafe {
             let memory = GlobalAlloc(GMEM_MOVEABLE, (units + 1) * 2);
             if memory == 0 {
@@ -400,9 +374,7 @@ impl Window {
         }
     }
 
-    /// Reads the clipboard now; `Event::Paste` is queued when it holds text.
     pub fn request_paste(&mut self) {
-        // SAFETY: the block stays valid while the clipboard is open, and is read within its size.
         unsafe {
             if OpenClipboard(self.handle) == 0 {
                 return;
@@ -433,11 +405,8 @@ impl Window {
         core::str::from_utf8(&self.pasted[..self.pasted_len]).unwrap_or("")
     }
 
-    /// Flashes the taskbar button until the window is brought forward.
     pub fn alert(&mut self) {
-        // FLASHW_TRAY | FLASHW_TIMERNOFG.
         let info = FlashInfo { size: size_of::<FlashInfo>() as u32, window: self.handle, flags: 2 | 12, count: 0, timeout: 0 };
-        // SAFETY: a filled-in structure for our own window.
         unsafe { FlashWindowEx(&info) };
     }
 }

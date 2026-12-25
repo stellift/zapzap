@@ -1,5 +1,3 @@
-//! Linux x86_64 system calls, no libc. Failures are fatal: there is nothing useful to recover to.
-
 use core::arch::asm;
 
 const SYS_READ: isize = 0;
@@ -71,7 +69,6 @@ pub fn write_all(fd: i32, mut data: &[u8]) {
     }
 }
 
-/// Sends `head` then `body` in one syscall; a short write is finished with plain writes.
 pub fn write_all_pair(fd: i32, head: &[u8], body: &[u8]) {
     let iov = [IoVec { base: head.as_ptr() as usize, len: head.len() }, IoVec { base: body.as_ptr() as usize, len: body.len() }];
     let sent = syscall3(SYS_WRITEV, fd as usize, iov.as_ptr() as usize, iov.len());
@@ -89,7 +86,6 @@ pub fn write_all_pair(fd: i32, head: &[u8], body: &[u8]) {
     }
 }
 
-/// Exits quietly when the peer closes the connection.
 pub fn read_exact(fd: i32, mut buf: &mut [u8]) {
     while !buf.is_empty() {
         let n = syscall3(SYS_READ, fd as usize, buf.as_mut_ptr() as usize, buf.len());
@@ -103,7 +99,6 @@ pub fn read_exact(fd: i32, mut buf: &mut [u8]) {
     }
 }
 
-/// Reads until the buffer is full or the file ends; returns the bytes read. `path` must end in NUL.
 pub fn read_file(path: &[u8], buf: &mut [u8]) -> usize {
     let fd = syscall3(SYS_OPEN, path.as_ptr() as usize, 0, 0);
     if fd < 0 {
@@ -132,16 +127,12 @@ pub fn connect_unix(addr: &SockAddrUn) -> i32 {
     fd as i32
 }
 
-/// Blocks until one of the two descriptors has something to read (or hung up), or `timeout_ms`
-/// passes (negative: never). A negative descriptor is ignored by the kernel, which is how a closed
-/// stdin is switched off.
 pub fn wait_readable(first: i32, second: i32, timeout_ms: i32) -> (bool, bool) {
     let mut fds = [PollFd { fd: first, events: POLLIN, revents: 0 }, PollFd { fd: second, events: POLLIN, revents: 0 }];
     while syscall3(SYS_POLL, fds.as_mut_ptr() as usize, fds.len(), timeout_ms as isize as usize) == EINTR {}
     (fds[0].revents != 0, fds[1].revents != 0)
 }
 
-/// Reads whatever is available (at most `buf.len()` bytes); 0 means end of input.
 pub fn read_some(fd: i32, buf: &mut [u8]) -> usize {
     loop {
         let n = syscall3(SYS_READ, fd as usize, buf.as_mut_ptr() as usize, buf.len());
@@ -156,8 +147,6 @@ pub fn has_pending(fd: i32) -> bool {
     syscall3(SYS_POLL, &mut pollfd as *mut PollFd as usize, 1, 0) > 0
 }
 
-/// # Safety
-/// `envp` must be the NULL-terminated environment block the kernel passed at process start.
 pub unsafe fn env(envp: *const *const u8, name: &[u8]) -> Option<&'static [u8]> {
     let mut entry = envp;
     while !(*entry).is_null() {
@@ -170,8 +159,6 @@ pub unsafe fn env(envp: *const *const u8, name: &[u8]) -> Option<&'static [u8]> 
     None
 }
 
-/// # Safety
-/// `text` must point to a NUL-terminated string that lives for the whole process.
 pub unsafe fn cstr(text: *const u8) -> &'static [u8] {
     let mut len = 0;
     while *text.add(len) != 0 {
@@ -180,24 +167,18 @@ pub unsafe fn cstr(text: *const u8) -> &'static [u8] {
     core::slice::from_raw_parts(text, len)
 }
 
-/// Seconds since the Unix epoch.
 pub fn unix_seconds() -> i64 {
     let mut timespec = [0i64; 2];
     syscall3(SYS_CLOCK_GETTIME, 0, timespec.as_mut_ptr() as usize, 0);
     timespec[0]
 }
 
-/// Milliseconds on a clock that only moves forward (for timing double clicks).
 pub fn monotonic_ms() -> i64 {
     let mut timespec = [0i64; 2];
     syscall3(SYS_CLOCK_GETTIME, 1, timespec.as_mut_ptr() as usize, 0);
     timespec[0] * 1000 + timespec[1] / 1_000_000
 }
 
-/// Gives back the resident pages of the file-backed mappings that are never written (the fonts and
-/// icons in the read-only data, and the code). They come back from the page cache on the next use, one
-/// fault-around window at a time, so what stays resident between frames is what a frame really touches.
-/// The page cache keeps the file (shared, evictable); this only stops the process from holding it.
 pub fn release(buffer: *const u8, len: usize) {
     let start = (buffer as usize + 4095) & !4095;
     let end = (buffer as usize + len) & !4095;
@@ -231,7 +212,6 @@ pub fn drop_idle_file_pages() {
     for line in maps[..filled].split(|&b| b == b'\n') {
         let mut fields = line.split(|&b| b == b' ').filter(|field| !field.is_empty());
         let (Some(range), Some(permissions), Some(offset)) = (fields.next(), fields.next(), fields.next()) else { continue };
-        // File-backed (the sixth field is a path), and code or the untouched start of the file.
         let is_file = fields.nth(2).is_some_and(|path| path.first() == Some(&b'/'));
         let untouched = permissions == b"r-xp" || (permissions == b"r--p" && hex(offset) == Some(0));
         if !is_file || !untouched {

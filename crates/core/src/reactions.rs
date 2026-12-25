@@ -1,19 +1,12 @@
-//! Who reacted with what to which message, so the ui gets one count per emoji (a group message can
-//! carry many reactions). Bounded: the oldest message is forgotten first.
-
-/// Messages whose reactions are kept.
 const MESSAGES: usize = 64;
 
-/// Kinds of emoji the ui shows for a message.
 const SHOWN: usize = 3;
 
-/// The person a reaction of ours is filed under.
 pub const ME: &str = "me";
 
 struct Entry {
     chat: usize,
     id: String,
-    /// One emoji per person: (person, emoji).
     by: Vec<(String, String)>,
 }
 
@@ -23,7 +16,6 @@ pub struct Reactions {
 }
 
 impl Reactions {
-    /// `who` reacted with `emoji` to message `id` of `chat`; an empty emoji takes their reaction back.
     pub fn set(&mut self, chat: usize, id: &str, who: &str, emoji: &str) {
         let at = match self.entries.iter().position(|entry| entry.chat == chat && entry.id == id) {
             Some(at) => at,
@@ -42,7 +34,6 @@ impl Reactions {
         }
     }
 
-    /// The `REACTIONS` line for a message: our emoji and `emoji:count` pairs, most used first.
     pub fn line(&self, chat: usize, id: &str) -> Vec<String> {
         let by = self.entries.iter().find(|entry| entry.chat == chat && entry.id == id).map(|entry| entry.by.as_slice()).unwrap_or(&[]);
         let mine = by.iter().find(|(person, _)| person == ME).map_or("", |(_, emoji)| emoji.as_str());

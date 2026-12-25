@@ -1,6 +1,3 @@
-//! What `sys` offers the rest of the ui, on Win32: the core is a child process talking through two pipes.
-//! "Descriptor" 0 is what the core says, 1 is what it is told.
-
 use core::ffi::c_void;
 use core::ptr::{null, null_mut};
 use core::sync::atomic::{AtomicIsize, AtomicUsize, Ordering};
@@ -74,11 +71,9 @@ const MWMO_INPUTAVAILABLE: u32 = 4;
 
 static FROM_CORE: AtomicIsize = AtomicIsize::new(0);
 static TO_CORE: AtomicIsize = AtomicIsize::new(0);
-/// Set by the reader thread when a chunk is waiting, and by the ui when it has taken it.
 static READY: AtomicIsize = AtomicIsize::new(0);
 static TAKEN: AtomicIsize = AtomicIsize::new(0);
 const CHUNK: usize = 256;
-/// Owned by the reader thread until it sets `READY`, then by the ui until it sets `TAKEN`.
 static mut BUFFER: [u8; CHUNK] = [0; CHUNK];
 static FILLED: AtomicUsize = AtomicUsize::new(0);
 
@@ -96,7 +91,6 @@ unsafe extern "system" fn read_core(_: *mut c_void) -> u32 {
     }
 }
 
-/// A NUL-terminated UTF-16 string being put together.
 struct Wide<const N: usize> {
     units: [u16; N],
     len: usize,
@@ -107,7 +101,6 @@ impl<const N: usize> Wide<N> {
         Self { units: [0; N], len: 0 }
     }
 
-    /// What does not fit is left out; the last unit stays NUL.
     fn push(&mut self, units: impl Iterator<Item = u16>) -> &mut Self {
         for unit in units {
             if self.len + 1 < N {
@@ -123,7 +116,6 @@ impl<const N: usize> Wide<N> {
     }
 }
 
-/// Whether the command line has `word` among its arguments.
 unsafe fn has_argument(word: &str) -> bool {
     let line = GetCommandLineW();
     let mut len = 0;
@@ -134,7 +126,6 @@ unsafe fn has_argument(word: &str) -> bool {
     line.split(|&unit| unit == b' ' as u16).any(|part| part.iter().copied().eq(word.encode_utf16()))
 }
 
-/// The core's errors go to `%LOCALAPPDATA%\zapzap\zapzap.log` (nowhere if it cannot be opened).
 unsafe fn open_log(attributes: &SecurityAttributes) -> Handle {
     let mut name = Wide::<32>::new();
     name.text("LOCALAPPDATA");
@@ -147,23 +138,16 @@ unsafe fn open_log(attributes: &SecurityAttributes) -> Handle {
     path.text("\\zapzap");
     CreateDirectoryW(path.units.as_ptr(), null());
     path.text("\\zapzap.log");
-    // GENERIC_WRITE, shared for reading, CREATE_ALWAYS.
     let file = CreateFileW(path.units.as_ptr(), 0x4000_0000, 1, attributes, 2, 0x80, 0);
     file.max(0)
 }
 
-/// Starts the core that sits next to this program (`zapzap-engine.exe`, or with `--demo` the stand-in
-/// `zapzap-core.exe`) and the thread that reads it.
-///
-/// # Safety
-/// Call once, before any other function that uses the pipes.
 pub unsafe fn start_core() {
     let inheritable = SecurityAttributes { length: size_of::<SecurityAttributes>() as u32, descriptor: null_mut(), inherit: 1 };
     let (mut core_in, mut to_core, mut from_core, mut core_out) = (0, 0, 0, 0);
     if CreatePipe(&mut core_in, &mut to_core, &inheritable, 0) == 0 || CreatePipe(&mut from_core, &mut core_out, &inheritable, 0) == 0 {
         exit(1);
     }
-    // Our ends stay ours: a child holding them would never see the pipe close.
     SetHandleInformation(to_core, HANDLE_FLAG_INHERIT, 0);
     SetHandleInformation(from_core, HANDLE_FLAG_INHERIT, 0);
 
@@ -190,7 +174,6 @@ pub unsafe fn start_core() {
         CloseHandle(process.thread);
         CloseHandle(process.process);
     }
-    // A core that did not start leaves a closed pipe, which the ui reports like one that stopped.
     TO_CORE.store(to_core, Ordering::Release);
     FROM_CORE.store(from_core, Ordering::Release);
     READY.store(CreateEventW(null(), 0, 0, null()), Ordering::Release);
@@ -199,15 +182,12 @@ pub unsafe fn start_core() {
 }
 
 pub fn exit(code: usize) -> ! {
-    // SAFETY: ends the process.
     unsafe { ExitProcess(code as u32) }
 }
 
-/// Sends `data` to the core. A core that is gone is noticed by the reader, so failures are ignored.
 pub fn write_all(_fd: i32, mut data: &[u8]) {
     while !data.is_empty() {
         let mut written = 0;
-        // SAFETY: the buffer is valid for its length.
         let ok = unsafe { WriteFile(TO_CORE.load(Ordering::Acquire), data.as_ptr(), data.len() as u32, &mut written, null_mut()) };
         if ok == 0 || written == 0 {
             return;
@@ -216,21 +196,16 @@ pub fn write_all(_fd: i32, mut data: &[u8]) {
     }
 }
 
-/// Blocks until the window has messages or the core has said something, or `timeout_ms` passes
-/// (negative: never). A negative `second` leaves the core out.
 pub fn wait_readable(_first: i32, second: i32, timeout_ms: i32) -> (bool, bool) {
     let handles = [READY.load(Ordering::Acquire)];
     let count = u32::from(second >= 0);
     let timeout = if timeout_ms < 0 { INFINITE } else { timeout_ms as u32 };
-    // SAFETY: `handles` holds `count` valid events.
     let result = unsafe { MsgWaitForMultipleObjectsEx(count, handles.as_ptr(), timeout, QS_ALLINPUT, MWMO_INPUTAVAILABLE) };
     (result == count, count == 1 && result == 0)
 }
 
-/// What the reader thread holds, to call after `wait_readable` said so; 0 means the core is gone.
 pub fn read_some(_fd: i32, buf: &mut [u8]) -> usize {
     let len = FILLED.load(Ordering::Acquire).min(buf.len()).min(CHUNK);
-    // SAFETY: the thread waits for `TAKEN` before it writes the buffer again.
     unsafe {
         core::ptr::copy_nonoverlapping(core::ptr::addr_of!(BUFFER).cast::<u8>(), buf.as_mut_ptr(), len);
         SetEvent(TAKEN.load(Ordering::Acquire));
@@ -238,16 +213,13 @@ pub fn read_some(_fd: i32, buf: &mut [u8]) -> usize {
     len
 }
 
-/// Seconds since the Unix epoch.
 pub fn unix_seconds() -> i64 {
     let mut time = 0u64;
-    // SAFETY: writes the one value.
     unsafe { GetSystemTimeAsFileTime(&mut time) };
     (time / 10_000_000) as i64 - 11_644_473_600
 }
 
 pub fn monotonic_ms() -> i64 {
-    // SAFETY: no arguments.
     unsafe { GetTickCount64() as i64 }
 }
 
@@ -255,7 +227,6 @@ pub fn has_pending(_fd: i32) -> bool {
     false
 }
 
-/// Windows trims a process's pages on its own.
 pub fn drop_idle_file_pages() {}
 
 pub fn release(_buffer: *const u8, _len: usize) {}

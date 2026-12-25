@@ -1,8 +1,4 @@
 #!/bin/sh
-# Smallest engine build (nightly): no unwind tables, no PIE relocations, no panic
-# locations, SQLite without full-text search, JSON, R-tree and the other extras ZapZap never uses. Linked statically against
-# musl when `musl-gcc` is installed (less resident memory), else against glibc. Output: target/zapzap-engine
-# `--target` keeps these flags off build scripts and proc macros, which must stay position independent.
 set -eu
 target=x86_64-unknown-linux-gnu
 if command -v musl-gcc >/dev/null 2>&1 && [ -d "$(rustc --print target-libdir --target x86_64-unknown-linux-musl)/self-contained" ]; then

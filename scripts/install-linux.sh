@@ -1,7 +1,4 @@
 #!/bin/sh
-# Installs ZapZap for the current user, from a build of this repository or from an unpacked release.
-#   scripts/install-linux.sh            install under ~/.local
-#   PREFIX=/somewhere scripts/install-linux.sh
 set -eu
 here=$(dirname "$(readlink -f "$0")")
 prefix="${PREFIX:-$HOME/.local}"

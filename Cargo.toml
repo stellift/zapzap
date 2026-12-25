@@ -9,7 +9,6 @@ codegen-units = 1
 panic = "abort"
 strip = true
 
-# The engine builds against a local fork of whatsapp-rust (../whatsapp-rust) that is trimmed to what ZapZap uses.
 [patch.crates-io]
 whatsapp-rust = { path = "../whatsapp-rust" }
 wacore = { path = "../whatsapp-rust/wacore" }

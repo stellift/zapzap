@@ -1,29 +1,16 @@
-//! The life of a voice call, apart from how it travels: what the ui may do when, and what the ui is
-//! told. The demo feeds it scripted events; the real connection will feed it the call stanzas.
-//! Every line it returns is one line of the protocol documented in the ui's `handle_line`.
-
 use crate::link::clock;
 
 pub type Lines = Vec<Vec<String>>;
 
-/// What can happen to a call, from the ui or from the other side.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Event {
-    /// The ui placed a call.
     Dial(String),
-    /// The ui answered the incoming call.
     Answer,
-    /// The ui declined, cancelled or ended the call.
     Hangup,
-    /// Someone calls us.
     Incoming(String),
-    /// The other side picked up the call we placed.
     PeerAnswered,
-    /// The other side ended, declined or cancelled the call; `reason` is shown when we were ringing.
     PeerEnded(String),
-    /// Nobody picked up in time.
     RingTimeout,
-    /// Another device of ours answered or declined the incoming call: it stops ringing, no missed call.
     AnsweredElsewhere,
 }
 
@@ -35,7 +22,6 @@ enum Phase {
     Active { name: String, we_called: bool },
 }
 
-/// What the call needs from the world besides events.
 pub struct Audio {
     pub microphone: bool,
     pub speaker: bool,
@@ -45,8 +31,6 @@ pub struct Calls {
     phase: Phase,
 }
 
-/// The lines for the ui, and whether a call that came in while another was going must be rejected
-/// as busy on the wire.
 #[derive(Default)]
 pub struct Outcome {
     pub lines: Lines,
@@ -57,7 +41,6 @@ fn line(fields: &[&str]) -> Vec<String> {
     fields.iter().map(|field| field.to_string()).collect()
 }
 
-/// A call that just ended, for the top of the recents. `kind`: 0 received, 1 missed, 2 outgoing.
 fn logged(kind: &str, name: &str) -> Vec<String> {
     line(&["NEWCALL", kind, "1", &clock(), name])
 }
@@ -80,7 +63,6 @@ impl Calls {
         self.phase == Phase::Idle
     }
 
-    /// The name of the other side, while a call is going.
     pub fn peer(&self) -> Option<&str> {
         match &self.phase {
             Phase::Idle => None,
@@ -138,12 +120,10 @@ impl Calls {
                 out.lines.push(line(&["CALLSTATE", "ended"]));
                 out.lines.push(logged(if we_called { "2" } else { "0" }, &name));
             }
-            // A call while another is going: turned away, the current one goes on.
             (phase, Event::Incoming(_)) => {
                 out.reject_busy = true;
                 self.phase = phase;
             }
-            // Anything else does not apply in this phase (a late timeout, a second hang-up...).
             (phase, _) => self.phase = phase,
         }
         out

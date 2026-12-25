@@ -1,12 +1,3 @@
-//! Bakes a small set of emoji from Noto Color Emoji (OFL) into assets/emoji.atlas.
-//!
-//! Layout (little endian):
-//!   u16 count, u32 code_points[count] (sorted), then per emoji `ENTRY_BYTES`:
-//!     16 palette colours as RGB, then SIZE*SIZE bytes, each `index << 4 | alpha` (both 4 bits).
-//! The flag of Brazil, which is two code points, is stored under `BRAZIL_FLAG`.
-//!
-//! Run from the repository root: `cargo run --release -p bakeemoji [preview.png]`.
-
 use std::collections::BTreeMap;
 
 const FONT: &str = "/usr/share/fonts/truetype/noto/NotoColorEmoji.ttf";
@@ -15,16 +6,15 @@ const PALETTE: usize = 16;
 const ENTRY_BYTES: usize = PALETTE * 3 + SIZE * SIZE;
 const BRAZIL_FLAG: u32 = 0x1F_FFFF;
 
-/// The emoji people actually send in Brazilian chats. Ranges first, then singles.
 const RANGES: &[(u32, u32)] = &[
-    (0x1F600, 0x1F64F), // faces and gestures
-    (0x1F910, 0x1F92F), // more faces
-    (0x1F493, 0x1F49F), // hearts
-    (0x1F44A, 0x1F450), // hands
+    (0x1F600, 0x1F64F),
+    (0x1F910, 0x1F92F),
+    (0x1F493, 0x1F49F),
+    (0x1F44A, 0x1F450),
     (0x1F446, 0x1F449),
-    (0x1F332, 0x1F33C), // plants
-    (0x1F345, 0x1F37F), // food and drinks
-    (0x1F680, 0x1F683), // transport
+    (0x1F332, 0x1F33C),
+    (0x1F345, 0x1F37F),
+    (0x1F680, 0x1F683),
 ];
 const SINGLES: &[u32] = &[
     0x2764, 0x1F5A4, 0x1F90D, 0x1F90E, 0x1F9E1, 0x1F48B, 0x1F48C, 0x1F970, 0x1F973, 0x1F974, 0x1F975, 0x1F976, 0x1F97A, 0x1F9D0,
@@ -58,7 +48,6 @@ fn decode_png(data: &[u8]) -> (usize, usize, Vec<u8>) {
     (w, h, rgba)
 }
 
-/// Area-average downscale on premultiplied colour, so transparent edges do not darken.
 fn downscale(rgba: &[u8], width: usize, height: usize) -> Vec<Rgba> {
     let mut out = vec![[0.0; 4]; SIZE * SIZE];
     for dy in 0..SIZE {
@@ -85,7 +74,6 @@ fn downscale(rgba: &[u8], width: usize, height: usize) -> Vec<Rgba> {
     out
 }
 
-/// Median-cut palette of the visible pixels' straight (not premultiplied) colours.
 fn palette_of(pixels: &[Rgba]) -> [[u8; 3]; PALETTE] {
     let mut colours: Vec<[f32; 3]> =
         pixels.iter().filter(|p| p[3] > 0.02).map(|p| [p[0] / p[3], p[1] / p[3], p[2] / p[3]]).collect();
@@ -140,7 +128,6 @@ fn distance(entry: &[u8; 3], colour: &[f32; 3]) -> f32 {
     (0..3).map(|c| (entry[c] as f32 - colour[c]).powi(2)).sum()
 }
 
-/// The flag is not in the cmap: the font builds it with a GSUB ligature of two regional indicators.
 fn brazil_flag(face: &ttf_parser::Face) -> Option<ttf_parser::GlyphId> {
     use ttf_parser::gsub::SubstitutionSubtable;
     let (b, r) = (face.glyph_index('\u{1F1E7}')?, face.glyph_index('\u{1F1F7}')?);

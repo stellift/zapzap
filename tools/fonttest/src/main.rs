@@ -1,6 +1,3 @@
-//! Draws a sheet of text with the same font code the ui uses, to compare against a browser.
-//! `cargo run --release -p fonttest -- out.png`
-
 #![allow(dead_code)]
 
 #[path = "../../../crates/ui/src/canvas.rs"]
@@ -20,7 +17,6 @@ const SECONDARY: u32 = 0xa2a3a3;
 const CHIP_BG: u32 = 0x103529;
 const CHIP_TEXT: u32 = 0xd9fdd3;
 
-/// (style, colour, background, text): the same set the HTML page uses, in the same order.
 pub const LINES: &[(u16, u32, u32, &str)] = &[
     (22 | BOLD, PRIMARY, BG, "ZapZap"),
     (16 | BOLD, PRIMARY, BG, "Ana"),
@@ -53,11 +49,9 @@ fn main() {
     encoder.set_depth(png::BitDepth::Eight);
     encoder.write_header().unwrap().write_image_data(&rgb).unwrap();
     println!("{path}: {WIDTH}x{height}, {} lines", LINES.len());
-    // Position of the end of every prefix of one line, to compare with the browser letter by letter.
     let line = "Família Trabalho Grupo da faculdade";
     let ends: Vec<String> = line.char_indices().map(|(i, c)| format!("{:.2}", font::measure_exact(&line[..i + c.len_utf8()], 16) as f32 / 64.0)).collect();
     println!("prefix widths 16px: {}", ends.join(" "));
-    // Text widths as the ui measures them, for comparing with the browser's `measureText`.
     for (style, text, browser) in [
         (14, "Te vi! Pode vir. Mandei o arquivo. Seu pedido saiu para entrega", 387.56),
         (16, "Família Trabalho Grupo da faculdade", 261.17),

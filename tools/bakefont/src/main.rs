@@ -1,20 +1,3 @@
-//! Bakes the UI fonts into assets/font.atlas: LCD (RGB sub-pixel) coverage bitmaps for a fixed set of
-//! faces, sizes and code points, laid out so the runtime can index it without parsing.
-//!
-//! Only what Brazilian Portuguese needs: printable ASCII, accented letters, ordinal
-//! indicators and the typographic punctuation that shows up in chat messages.
-//!
-//! Layout (little endian):
-//!   u8 variant_count, u16 char_count, u16 variants[variant_count], u16 code_points[char_count] (sorted)
-//!   u32 kerning_offsets[3] (regular, weight 545, weight 600), u32 glyph_tables_offset
-//!   kerning tables: u16 pair_count, then pairs sorted by (left, right): u8 left, u8 right, i16 value
-//!     (indexes into code_points; value in font units of 2048 per em, added to the left glyph's advance)
-//!   per variant: char_count entries of 10 bytes, in code point order
-//!     u16 advance (1/64 px), i8 left, i8 top, u8 width, u8 height, u32 coverage_offset
-//!   coverage blob: per glyph, width*height pixels of 3 bytes (red, green, blue coverage) packed as
-//!   described at `pack`; offsets are from the start of the file
-//! A variant is `size`, `size | 0x100` (weight 600) or `size | 0x200` (weight 545).
-
 mod pack;
 
 use ab_glyph_rasterizer::{point, Point, Rasterizer};
@@ -24,10 +7,6 @@ use ttf_parser::{Face, GlyphId, OutlineBuilder};
 
 const BOLD_FLAG: u16 = 0x100;
 const MEDIUM_FLAG: u16 = 0x200;
-/// (font file, variant flag, sizes). Roboto, the font WhatsApp Web uses, as static instances of the
-/// variable font at the weights it asks for: 400 text, 545 filter chips, 600 names and titles.
-/// A size with `Some(text)` is only ever drawn with fixed strings made of those characters, so
-/// every other glyph keeps its advance but carries no bitmap.
 type Size = (u16, Option<&'static str>);
 const FACES: [(&str, u16, &[Size]); 3] = [
     (
@@ -46,11 +25,8 @@ const FACES: [(&str, u16, &[Size]); 3] = [
     ("assets/fonts/Roboto-545.ttf", MEDIUM_FLAG, &[(12, None), (14, None), (16, Some("Favoritos Recentes"))]),
     ("assets/fonts/Roboto-600.ttf", BOLD_FLAG, &[(16, None), (17, None), (20, None), (22, Some("ZapZap"))]),
 ];
-/// Light text on a dark background looks thin with linear coverage; this thickens it slightly.
 const COVERAGE_GAMMA: f32 = 0.77;
-/// How far from a zone (in font units) a point still counts as its overshoot and is flattened onto it.
 const OVERSHOOT_UNITS: f32 = 26.0;
-/// FreeType's default LCD filter (FT_LCD_FILTER_DEFAULT), in 256ths.
 const FIR5: [f32; 5] = [8.0 / 256.0, 77.0 / 256.0, 86.0 / 256.0, 77.0 / 256.0, 8.0 / 256.0];
 const ASCII: std::ops::RangeInclusive<u32> = 0x20..=0x7e;
 const PT_BR: &str = "ÀÁÂÃÇÉÊÍÓÔÕÚÜàáâãçéêíóôõúüªº°´¨‘’“”–—…•";
@@ -65,14 +41,8 @@ struct Baked {
     coverage: Vec<u8>,
 }
 
-/// Vertical alignment zones, the way FreeType's light hinting treats them: the baseline, x-height,
-/// cap height and ascender land on whole pixel rows (heights round up), the descender rounds to the
-/// nearest row, and the overshoot of round letters is flattened onto its zone. Horizontal shapes
-/// stay unhinted, as in Chrome, so advances keep their fractions.
 struct Zones {
-    /// Pixels per font unit.
     scale: f32,
-    /// (font unit, pixel row above the baseline), ascending.
     points: Vec<(f32, f32)>,
 }
 
@@ -84,13 +54,10 @@ impl Zones {
             (if top { bounds.y_max } else { bounds.y_min }) as f32
         };
         let (x_height, cap, ascender, descender) = (extent('x', true), extent('H', true), extent('l', true), extent('p', false));
-        // The x-height rounds up (a little slack keeps 8.98 px from becoming 10), and everything else
-        // is stretched by the same ratio before it is rounded to its nearest row, as FreeType does.
         let x_height_rows = (x_height * scale - 0.06).ceil();
         let stretch = x_height_rows / (x_height * scale);
         let snap = |units: f32| (units * scale * stretch).round();
         let mut points = vec![(descender, snap(descender)), (0.0, 0.0), (x_height, x_height_rows), (cap, snap(cap))];
-        // An ascender less than a pixel above the cap height joins the cap height's row.
         if ascender - cap > 2.0 * OVERSHOOT_UNITS {
             let joined = (ascender - cap) * scale * stretch < 1.0;
             points.push((ascender, if joined { snap(cap) } else { snap(ascender) }));
@@ -127,7 +94,6 @@ enum Curve {
     Cubic(Point, Point, Point, Point),
 }
 
-/// Collects a glyph outline in pixels (y down), with the zone alignment applied to y.
 struct Outline<'a> {
     zones: &'a Zones,
     curves: Vec<Curve>,
@@ -169,8 +135,6 @@ impl OutlineBuilder for Outline<'_> {
     }
 }
 
-/// Kerning of one glyph pair, in font units: the x advance the GPOS pair adjustment lookups add to the
-/// left glyph. The first subtable of a lookup that covers the pair decides, as the spec says.
 fn pair_kerning(face: &Face, left: GlyphId, right: GlyphId) -> i32 {
     let Some(gpos) = face.tables().gpos else { return 0 };
     let mut total = 0;
@@ -197,7 +161,6 @@ fn pair_kerning(face: &Face, left: GlyphId, right: GlyphId) -> i32 {
     total
 }
 
-/// Every non-zero kerning pair among `chars`, as (left index, right index, units).
 fn kerning_table(face: &Face, chars: &[char]) -> Vec<(u8, u8, i16)> {
     let ids: Vec<Option<GlyphId>> = chars.iter().map(|&c| face.glyph_index(c)).collect();
     let mut pairs = Vec::new();
@@ -231,12 +194,10 @@ fn bake(face: &Face, zones: &Zones, c: char) -> Baked {
     for p in points {
         (min.x, min.y, max.x, max.y) = (min.x.min(p.x), min.y.min(p.y), max.x.max(p.x), max.y.max(p.y));
     }
-    // One pixel of padding each side, so the filter has room to spill.
     let (left, top) = (min.x.floor() - 1.0, min.y.floor());
     let (width, height) = ((max.x.ceil() + 1.0 - left) as usize, (max.y.ceil() - top) as usize);
     let shift = |p: &Point| point((p.x - left) * 3.0, p.y - top);
 
-    // Sub-pixel coverage: the glyph rasterised at three times the horizontal resolution.
     let mut rasterizer = Rasterizer::new(width * 3, height);
     for curve in &outline.curves {
         match curve {
@@ -248,8 +209,6 @@ fn bake(face: &Face, zones: &Zones, c: char) -> Baked {
     let mut sub = vec![0f32; width * 3 * height];
     rasterizer.for_each_pixel_2d(|x, y, alpha| sub[y as usize * width * 3 + x as usize] = alpha.clamp(0.0, 1.0));
 
-    // Each channel is the sub-pixel coverage smoothed with FreeType's default LCD filter, centred on
-    // its own sub-pixel (R, G, B from left to right).
     let at = |row: usize, k: isize| if k < 0 || k >= (width * 3) as isize { 0.0 } else { sub[row * width * 3 + k as usize] };
     let mut rgb = vec![0u8; width * height * 3];
     for row in 0..height {
@@ -262,7 +221,6 @@ fn bake(face: &Face, zones: &Zones, c: char) -> Baked {
         }
     }
 
-    // Trim the empty columns the padding left behind.
     let used = |pixel: usize| (0..height).any(|row| rgb[(row * width + pixel) * 3..][..3].iter().any(|&v| v != 0));
     let (Some(first), Some(last)) = ((0..width).find(|&p| used(p)), (0..width).rev().find(|&p| used(p))) else { return empty };
     let trimmed_width = last - first + 1;

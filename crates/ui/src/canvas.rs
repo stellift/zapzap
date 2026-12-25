@@ -22,7 +22,6 @@ impl Canvas<'_> {
         *dst = (mix(16) << 16) | (mix(8) << 8) | mix(0);
     }
 
-    /// Blends `color` with a separate coverage for each colour channel (LCD text, RGB stripe order).
     pub(crate) fn blend_lcd(&mut self, x: i32, y: i32, color: u32, coverage: [u8; 3]) {
         let y = y - self.y0;
         if x < 0 || y < 0 || x >= self.w || y >= self.rows {
@@ -37,7 +36,6 @@ impl Canvas<'_> {
         *dst = (mix(16, coverage[0]) << 16) | (mix(8, coverage[1]) << 8) | mix(0, coverage[2]);
     }
 
-    /// Sets one pixel (inside the band).
     pub fn put(&mut self, x: i32, y: i32, color: u32) {
         let y = y - self.y0;
         if x >= 0 && y >= 0 && x < self.w && y < self.rows {
@@ -57,7 +55,6 @@ impl Canvas<'_> {
         }
     }
 
-    /// Rectangle with rounded corners, edges smoothed by coverage.
     pub fn fill_round_rect(&mut self, x: i32, y: i32, w: i32, h: i32, r: i32, color: u32) {
         let r = r.min(w / 2).min(h / 2);
         self.fill_rect(x + r, y, w - 2 * r, h, color);
@@ -77,7 +74,6 @@ impl Canvas<'_> {
         }
     }
 
-    /// Circle centred on pixel (`cx`, `cy`), edge smoothed by coverage.
     pub fn fill_circle(&mut self, cx: i32, cy: i32, r: i32, color: u32) {
         for dy in (-r - 1).max(self.y0 - cy)..=(r + 1).min(self.y0 + self.rows - 1 - cy) {
             for dx in -r - 1..=r + 1 {
@@ -90,13 +86,10 @@ impl Canvas<'_> {
     }
 }
 
-/// How much of the pixel at (`dx`, `dy`) from a circle's centre pixel lies inside radius `r`.
-/// Integer maths in half pixels: full inside `2r-1`, empty outside `2r+1`, linear in between.
 fn circle_coverage(dx: i32, dy: i32, r: i32) -> u8 {
     edge_coverage(4 * (dx * dx + dy * dy), r)
 }
 
-/// Same for a corner arc, where (`dx`, `dy`) counts pixels away from the arc's centre corner.
 fn corner_coverage(dx: i32, dy: i32, r: i32) -> u8 {
     edge_coverage((2 * dx + 1) * (2 * dx + 1) + (2 * dy + 1) * (2 * dy + 1), r)
 }

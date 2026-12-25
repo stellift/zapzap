@@ -1,53 +1,34 @@
-//! Reads the atlas written by tools/bakefont (pt-BR glyphs only; anything else draws as '?').
-//! Glyphs are looked up in place: no parsing, no cache, no allocation while drawing. Text is drawn
-//! with LCD sub-pixel anti-aliasing (RGB stripe order), like the browser's.
-//!
-//! Emoji are 18x18 bitmaps from a second atlas (tools/bakeemoji), drawn inline with the text.
-//!
-//! A text style is a `u16`: the pixel size, plus `BOLD` or `MEDIUM` for the heavier faces. Only the styles the
-//! atlas was baked with exist; asking for another one is a bug and panics.
-
 use crate::canvas::Canvas;
 use crate::pack::unpack;
 
 static ATLAS: &[u8] = include_bytes!("../../../assets/font.atlas");
 static EMOJI: &[u8] = include_bytes!("../../../assets/emoji.atlas");
 
-/// Weight 600, for names and titles.
 pub const BOLD: u16 = 0x100;
-/// Weight 545, for the filter chips.
 pub const MEDIUM: u16 = 0x200;
 
 const ENTRY_BYTES: usize = 10;
 const FALLBACK_CHAR: usize = '?' as usize;
-/// Advances are stored in 1/64 px so that the pen keeps the fraction from letter to letter.
 const SUBPIXELS: i32 = 64;
 
 const EMOJI_SIZE: usize = 18;
 const EMOJI_PALETTE_BYTES: usize = 16 * 3;
 const EMOJI_ENTRY_BYTES: usize = EMOJI_PALETTE_BYTES + EMOJI_SIZE * EMOJI_SIZE;
-/// Room an emoji takes in a line of text: the bitmap plus a little air.
 const EMOJI_ADVANCE: i32 = 21;
-/// How far the bitmap's top edge sits above the baseline.
 const EMOJI_RISE: i32 = 15;
-/// Below this no emoji exists, so the lookup is skipped for ordinary text.
 const FIRST_EMOJI: u32 = 0x2190;
-/// The flag of Brazil is two regional indicators; the atlas keeps it under this key.
 const BRAZIL_FLAG: u32 = 0x1F_FFFF;
 
 struct Glyph {
-    /// Position in the atlas' character table; kerning pairs are keyed by it.
     index: usize,
     advance: i32,
     left: i32,
     top: i32,
     width: usize,
     height: usize,
-    /// The glyph's coverage as packed by tools/bakefont, up to the end of the atlas; `unpack` stops on its own.
     packed: &'static [u8],
 }
 
-/// Room for the largest glyph's `width * height * 3` coverage bytes (the baker prints the largest).
 const UNPACKED_MAX: usize = 1536;
 
 fn u16_at(at: usize) -> usize {
@@ -71,7 +52,6 @@ fn u32_at(at: usize) -> usize {
     u32::from_le_bytes([ATLAS[at], ATLAS[at + 1], ATLAS[at + 2], ATLAS[at + 3]]) as usize
 }
 
-/// Where the per-variant glyph tables start: after the kerning offsets and tables.
 fn glyph_tables_at(variant_count: usize, char_count: usize) -> usize {
     u32_at(3 + variant_count * 2 + char_count * 2 + 12)
 }
@@ -104,8 +84,6 @@ fn glyph(c: char, style: u16) -> Glyph {
     }
 }
 
-/// Kerning between two glyphs (by atlas index) in 1/64 px. The pairs are stored per weight in font
-/// units (2048 per em), sorted, and found by binary search.
 fn kerning(style: u16, left: usize, right: usize) -> i32 {
     let (variant_count, char_count) = (ATLAS[0] as usize, u16_at(1));
     let face = if style & MEDIUM != 0 {
@@ -159,17 +137,14 @@ fn find_emoji(key: u32) -> Option<usize> {
     None
 }
 
-/// The atlas number of the emoji `c`, if it has one.
 pub fn emoji_index(c: char) -> Option<usize> {
     find_emoji(c as u32)
 }
 
-/// How many emoji the atlas has, for the picker.
 pub fn emoji_total() -> usize {
     emoji_count()
 }
 
-/// The characters that make up emoji number `index`: one, or two for the flag of Brazil.
 pub fn emoji_chars(index: usize) -> (char, Option<char>) {
     match emoji_key(index) {
         BRAZIL_FLAG => ('\u{1F1E7}', Some('\u{1F1F7}')),
@@ -180,7 +155,6 @@ pub fn emoji_chars(index: usize) -> (char, Option<char>) {
 enum Piece {
     Glyph(char),
     Emoji(usize),
-    /// Variation selector, joiner or skin tone: no room of its own.
     Skip,
 }
 
@@ -210,7 +184,6 @@ impl Iterator for Pieces<'_> {
     }
 }
 
-/// Draws emoji number `index` with its top-left corner at (`x`, `top`).
 pub fn draw_emoji(canvas: &mut Canvas, x: i32, top: i32, index: usize) {
     let entry = &EMOJI[2 + emoji_count() * 4 + index * EMOJI_ENTRY_BYTES..][..EMOJI_ENTRY_BYTES];
     let first = (canvas.y0 - top).clamp(0, EMOJI_SIZE as i32) as usize;
@@ -227,12 +200,10 @@ pub fn draw_emoji(canvas: &mut Canvas, x: i32, top: i32, index: usize) {
     }
 }
 
-/// Width of `text` in whole pixels, rounded up so a background drawn to it always contains it.
 pub fn measure(text: &str, style: u16) -> i32 {
     (measure_exact(text, style) + SUBPIXELS - 1) / SUBPIXELS
 }
 
-/// Width of `text` in 1/64 px, kerning included.
 pub fn measure_exact(text: &str, style: u16) -> i32 {
     let mut subpixels = 0;
     let mut previous: Option<usize> = None;
@@ -253,7 +224,6 @@ pub fn measure_exact(text: &str, style: u16) -> i32 {
     subpixels
 }
 
-/// Word-wrapped lines of `text`, as slices of the original: no allocation.
 pub struct Lines<'a> {
     rest: &'a str,
     style: u16,
@@ -314,12 +284,9 @@ pub fn draw(canvas: &mut Canvas, x: i32, baseline: i32, style: u16, color: u32, 
         };
         pen += previous.map_or(0, |left| kerning(style, left, glyph.index));
         previous = Some(glyph.index);
-        // The pen is placed to the nearest quarter of a pixel, as Skia does for sub-pixel positioning.
-        // The glyph is stored as a stream of filtered sub-pixels (a third of a pixel each), so a quarter
-        // of a pixel is 0.75 of a sub-pixel: read the stream shifted, blending two neighbours.
         let quarter = (pen * 4 + SUBPIXELS / 2).div_euclid(SUBPIXELS);
         let (whole, phase) = (quarter.div_euclid(4), quarter.rem_euclid(4));
-        let shift = phase * 3; // in quarters of a sub-pixel
+        let shift = phase * 3;
         let (shift_whole, weight_late) = (shift / 4, shift % 4);
         let (gx, gy) = (whole + glyph.left, baseline + glyph.top);
         let first = (canvas.y0 - gy).clamp(0, glyph.height as i32) as usize;

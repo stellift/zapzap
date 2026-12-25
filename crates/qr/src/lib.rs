@@ -1,10 +1,6 @@
-//! QR Code encoder for the WhatsApp pairing payload and nothing else: version 10 (57x57),
-//! error correction L, byte mode. No allocation; the matrix is 57 bitmap rows of u64.
-
 #![cfg_attr(not(test), no_std)]
 
 pub const SIZE: usize = 57;
-/// Largest payload that fits version 10 at level L in byte mode.
 pub const MAX_BYTES: usize = 271;
 
 const DATA_CODEWORDS: usize = 274;
@@ -26,7 +22,6 @@ impl Qr {
     }
 }
 
-/// Encodes `data`, picking the mask with the lowest penalty. `None` if it does not fit.
 pub fn encode(data: &[u8]) -> Option<Qr> {
     let codewords = codewords(data)?;
     let mut best: Option<(u32, Matrix)> = None;
@@ -40,7 +35,6 @@ pub fn encode(data: &[u8]) -> Option<Qr> {
     best.map(|(_, matrix)| Qr { rows: matrix.dark })
 }
 
-/// Same as `encode` with a fixed mask (0..8); exists so tests can compare against a reference encoder.
 pub fn encode_with_mask(data: &[u8], mask: u8) -> Option<Qr> {
     let codewords = codewords(data)?;
     Some(Qr { rows: Matrix::build(&codewords, mask).dark })
@@ -98,7 +92,6 @@ fn ec_remainder(data: &[u8], divisor: &[u8; EC_PER_BLOCK]) -> [u8; EC_PER_BLOCK]
     rem
 }
 
-/// Data bits, padding, error correction and interleaving, in final transmission order.
 fn codewords(payload: &[u8]) -> Option<[u8; TOTAL_CODEWORDS]> {
     if payload.len() > MAX_BYTES {
         return None;
@@ -351,7 +344,6 @@ mod tests {
         qr.rows.iter().flat_map(|row| row.to_le_bytes()).fold(0xcbf29ce484222325, |h, b| (h ^ b as u64).wrapping_mul(0x100000001b3))
     }
 
-    /// Hashes computed with the `qrcode` Python package (version 10, level L, byte mode, fixed mask).
     #[test]
     fn matches_reference_encoder() {
         let payload: Vec<u8> = b"zapzap-qr-regression-".iter().cycle().take(239).copied().collect();
