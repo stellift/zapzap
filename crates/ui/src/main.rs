@@ -194,6 +194,7 @@ fn handle_line(line: &[u8], screen: &mut Screen, notice: &mut Notice, chat: &mut
                 }
             }
         }
+        b"STORYRESET" => chat.clear_stories(),
         b"STORY" => {
             let mut parts = rest.splitn(4, |&b| b == b'\t');
             if let (Some(segments), Some(unseen), Some(time), Some(name)) = (parts.next(), parts.next(), parts.next(), parts.next()) {
@@ -646,6 +647,7 @@ unsafe fn run(envp: *const *const u8) -> ! {
                                 Hit::Media(index) => chat.open_media(index),
                                 Hit::Attach => chat.attach(),
                                 Hit::Record => chat.record(),
+                                Hit::Story(index) => chat.view_story(index),
                                 _ => {}
                             }
                         }

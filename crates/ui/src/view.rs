@@ -1983,6 +1983,7 @@ pub enum Hit {
     Media(usize),
     Attach,
     Record,
+    Story(usize),
     Quote(usize),
     MenuReply,
     MenuCopy,
@@ -2065,6 +2066,18 @@ pub fn hit_test(x: i32, y: i32, window_w: i32, window_h: i32, chat: &Chat) -> Hi
         let in_box = x >= box_x && x < box_x + box_w && y >= box_y && y < box_y + box_h;
         if chat.tab == Tab::Status && (x - (side - 87)).pow(2) + (y - HEADER_H / 2).pow(2) <= 20 * 20 {
             return Hit::Menu;
+        }
+        if chat.tab == Tab::Status && x < side && y >= HEADER_H {
+            let mut hit = Hit::Nothing;
+            chat.status_place(|item, top| {
+                let top = top - chat.panel_scroll;
+                if let StatusItem::Story(index) = item {
+                    if y >= top && y < top + crate::chat::STATUS_ROW_H {
+                        hit = Hit::Story(index);
+                    }
+                }
+            });
+            return hit;
         }
         return if in_box && chat.tab != Tab::Status { Hit::SearchBox(x) } else { Hit::Nothing };
     }

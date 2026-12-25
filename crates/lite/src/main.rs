@@ -396,6 +396,9 @@ fn past(signal: &SignalStore, device: &Device, screen: &ui::Screen, older: &mut 
 }
 
 fn ring(session: Option<&mut Session<'_>>, screen: &mut ui::Screen, output: calls::Output) -> Result<(), Failure> {
+    for line in &output.lines {
+        screen.log_call(line)?;
+    }
     if let Some(session) = session {
         for node in &output.nodes {
             session.send_node(node)?;
@@ -479,13 +482,27 @@ fn call_command(signal: &SignalStore, device: &Device, screen: &ui::Screen, call
     }))
 }
 
-fn file_command(signal: &SignalStore, screen: &ui::Screen, files: &mut files::Files, line: &str) -> bool {
+fn file_command(signal: &SignalStore, screen: &mut ui::Screen, files: &mut files::Files, line: &str) -> bool {
     match parse_command(line) {
         Some(Command::OpenFile { chat, id }) => {
             if screen.chat(chat).is_some() {
                 if let Err(error) = files.show(signal.database(), &id) {
                     eprintln!("cannot open the file: {error}");
                 }
+            }
+        }
+        Some(Command::ViewStory { index }) => {
+            let shown = screen.open_story(index).and_then(|story| {
+                let Some(story) = story else { return Ok(()) };
+                if files::Files::has(signal.database(), &story.id)? {
+                    files.show(signal.database(), &story.id)
+                } else {
+                    files.read(&story.id, &story.text);
+                    Ok(())
+                }
+            });
+            if let Err(error) = shown {
+                eprintln!("cannot show a status: {error}");
             }
         }
         Some(Command::Record { chat }) => {
@@ -816,7 +833,7 @@ fn run() -> Result<(), Failure> {
                             }
                         }
                         None => {
-                            if !file_command(&signal, &screen, &mut files, line) && past(&signal, &device, &screen, &mut older, line).is_none() {
+                            if !file_command(&signal, &mut screen, &mut files, line) && past(&signal, &device, &screen, &mut older, line).is_none() {
                                 command(&signal, &device, &mut screen, &mut outbox, line);
                             }
                         }

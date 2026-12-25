@@ -73,6 +73,7 @@ pub struct Incoming {
 #[derive(Debug, Clone, PartialEq)]
 pub enum Update {
     Message(Incoming),
+    Story,
     Edited {
         chat: Jid,
         id: String,
@@ -128,6 +129,7 @@ pub fn create_tables(database: &Database) -> Result<()> {
     if connection.prepare(c"SELECT read FROM messages").is_err() {
         connection.execute(c"ALTER TABLE messages ADD COLUMN read INTEGER NOT NULL DEFAULT 1")?;
     }
+    connection.execute(c"CREATE TABLE IF NOT EXISTS call_log(kind INTEGER NOT NULL, ts INTEGER NOT NULL, name TEXT NOT NULL); CREATE TABLE IF NOT EXISTS stories(id TEXT PRIMARY KEY NOT NULL, sender TEXT NOT NULL, ts INTEGER NOT NULL, own INTEGER NOT NULL, seen INTEGER NOT NULL DEFAULT 0, text TEXT NOT NULL)")?;
     connection.execute(INDEXES)
 }
 
@@ -436,6 +438,9 @@ impl Envelope<'_> {
         if self.info.source.is_from_me {
             self.learn_migration(&message, updates)?;
         }
+        if !peer && self.info.source.chat.is_status_broadcast() {
+            self.story(&message, updates)?;
+        }
         if peer
             || self.info.source.chat.is_status_broadcast()
             || is_sender_key_distribution_only(&mut message)
@@ -507,6 +512,49 @@ impl Envelope<'_> {
                 )?;
             }
         }
+        Ok(())
+    }
+
+    fn story(&self, message: &wa::Message, updates: &mut Vec<Update>) -> Result<()> {
+        let database = self.signal.database();
+        let base = message.get_base_message();
+        let sender = self.info.source.sender.to_non_ad().to_string();
+        if let Some(protocol) = base.protocol_message.as_option() {
+            let revoke = protocol.r#type == Some(wa::message::protocol_message::Type::REVOKE.into());
+            let Some(id) = protocol.key.as_option().and_then(|key| key.id.as_deref()).filter(|_| revoke) else {
+                return Ok(());
+            };
+            {
+                let connection = database.lock();
+                for sql in [
+                    c"DELETE FROM media WHERE id IN (SELECT id FROM stories WHERE id=?1 AND sender=?2)",
+                    c"DELETE FROM stories WHERE id=?1 AND sender=?2",
+                ] {
+                    let mut statement = connection.prepare(sql)?;
+                    statement.bind_text(1, id)?;
+                    statement.bind_text(2, &sender)?;
+                    statement.step()?;
+                }
+            }
+            updates.push(Update::Story);
+            return Ok(());
+        }
+        let Some(text) = text_of(message) else { return Ok(()) };
+        if !self.info.push_name.is_empty() {
+            crate::history::remember(database, &self.info.source.sender, &self.info.push_name, crate::history::PUSHED)?;
+        }
+        crate::media::keep(database, &self.info.id, message)?;
+        {
+            let connection = database.lock();
+            let mut statement = connection.prepare(c"INSERT OR IGNORE INTO stories(id, sender, ts, own, text) VALUES(?1, ?2, ?3, ?4, ?5)")?;
+            statement.bind_text(1, &self.info.id)?;
+            statement.bind_text(2, &sender)?;
+            statement.bind_id(3, self.info.timestamp.timestamp().try_into().unwrap_or(u32::MAX))?;
+            statement.bind_id(4, self.info.source.is_from_me.into())?;
+            statement.bind_text(5, &text)?;
+            statement.step()?;
+        }
+        updates.push(Update::Story);
         Ok(())
     }
 

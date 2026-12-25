@@ -10,6 +10,7 @@ use wacore_binary::Jid;
 use zapzap_core::link::{clock_at, say};
 
 mod manage;
+mod recent;
 
 const SHOWN_CHATS: usize = 40;
 const MAX_CHATS: usize = 48;
@@ -20,11 +21,12 @@ pub struct Screen {
     chats: Vec<Jid>,
     removed: Vec<usize>,
     viewing: Option<usize>,
+    tellers: Vec<String>,
 }
 
 impl Screen {
     pub fn new(database: &Database) -> Result<Self> {
-        Ok(Screen { database: database.clone(), chats: Vec::new(), removed: Vec::new(), viewing: None })
+        Ok(Screen { database: database.clone(), chats: Vec::new(), removed: Vec::new(), viewing: None, tellers: Vec::new() })
     }
 
     fn rows(&self, sql: &CStr, key: Option<&str>) -> Result<Vec<String>> {
@@ -94,6 +96,8 @@ impl Screen {
             }
             self.count(&jid, &clock_at(ts.parse().unwrap_or(0)))?;
         }
+        self.calls()?;
+        self.stories()?;
         say(&["OPEN"]);
         Ok(())
     }
@@ -174,6 +178,7 @@ impl Screen {
                 }
             }
             Update::Seen { chat } => self.refresh(&chat)?,
+            Update::Story => self.stories()?,
             Update::Moved { .. } => self.load()?,
         }
         Ok(())

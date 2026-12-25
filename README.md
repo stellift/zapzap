@@ -26,6 +26,7 @@ O motor usa uma cópia enxuta do [whatsapp-rust](https://github.com/jlucaso1/wha
 - Abrir e enviar fotos, áudios, vídeos e documentos só funciona no motor mínimo: clique na mensagem para abrir (no programa padrão do sistema) e no `+` para enviar até 64 MB (precisa do `zenity` ou do `kdialog`). O botão do microfone grava uma mensagem de voz; clique de novo para enviar, `Esc` cancela. No motor padrão só aparece a prévia.
 - Ligações de voz individuais são experimentais, só no Linux (o motor padrão usa `parec`/`pacat`; o mínimo fala direto com o PulseAudio ou PipeWire) e sem cancelamento de eco: use fones. Não há ligação em grupo nem de vídeo.
 - Textos acima de 2 KiB são cortados. `Shift+Enter` quebra a linha na mensagem; a caixa de digitação a mostra como espaço.
+- No motor mínimo, a aba Status lista quem publicou nas últimas 24 h (clique para abrir; não é possível publicar) e as ligações recentes ficam guardadas. Canais ainda não aparecem.
 - A lista guarda as 48 conversas com atividade mais recente.
 
 Os workflows em `.github/workflows` fazem essas compilações a cada push e publicam os binários numa release quando se cria uma tag `v*`.

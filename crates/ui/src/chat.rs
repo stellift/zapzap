@@ -1111,6 +1111,15 @@ impl Chat {
         self.profile.text()
     }
 
+    pub fn clear_stories(&mut self) {
+        self.story_count = 0;
+        self.set_my_status("");
+    }
+
+    pub fn view_story(&mut self, index: usize) {
+        write_command(b"VIEWSTORY\t", index, b"\n");
+    }
+
     pub fn set_my_status(&mut self, time: &str) {
         self.my_status.set(0, 0, false, time, "", "");
     }

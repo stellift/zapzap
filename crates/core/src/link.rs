@@ -10,6 +10,7 @@ pub enum Command {
     Record { chat: usize },
     RecordSend,
     RecordCancel,
+    ViewStory { index: usize },
     Send { chat: usize, text: String },
     Delete { chat: usize, id: String },
     React { chat: usize, id: String, emoji: String },
@@ -106,6 +107,9 @@ pub fn parse_command(line: &str) -> Option<Command> {
     }
     if let Some(rest) = line.strip_prefix("RECORD\t") {
         return Some(Command::Record { chat: rest.parse().ok()? });
+    }
+    if let Some(rest) = line.strip_prefix("VIEWSTORY\t") {
+        return Some(Command::ViewStory { index: rest.parse().ok()? });
     }
     if let Some(rest) = line.strip_prefix("ATTACH\t") {
         return Some(Command::Attach { chat: rest.parse().ok()? });

@@ -277,6 +277,26 @@ impl Files {
         }
     }
 
+    pub fn read(&self, id: &str, text: &str) {
+        let name: String = id.chars().filter(char::is_ascii_alphanumeric).take(64).collect();
+        let written = cache_directory().and_then(|directory| {
+            let target = directory.join(format!("{name}.txt"));
+            private_file(&target)?.write_all(text.as_bytes())?;
+            Ok(target)
+        });
+        match written {
+            Ok(target) => open_file(&target, "txt"),
+            Err(error) => {
+                eprintln!("cannot keep a status: {error}");
+                status("Não foi possível abrir o status.");
+            }
+        }
+    }
+
+    pub fn has(database: &Database, id: &str) -> Result<bool> {
+        Ok(stored(database, id)?.is_some())
+    }
+
     pub fn show(&mut self, database: &Database, id: &str) -> Result<()> {
         let Some(stored) = stored(database, id)? else {
             status("Este arquivo não pode mais ser aberto aqui.");
