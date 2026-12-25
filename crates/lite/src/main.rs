@@ -488,6 +488,13 @@ fn file_command(signal: &SignalStore, screen: &ui::Screen, files: &mut files::Fi
                 }
             }
         }
+        Some(Command::Record { chat }) => {
+            if let Some(to) = screen.chat(chat) {
+                files.record(to, &calls::program());
+            }
+        }
+        Some(Command::RecordSend) => files.send_recording(),
+        Some(Command::RecordCancel) => files.cancel_recording(),
         Some(Command::Attach { chat }) => {
             if let Some(to) = screen.chat(chat) {
                 files.pick(to);

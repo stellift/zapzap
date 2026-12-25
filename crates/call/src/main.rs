@@ -1,4 +1,5 @@
 mod codec;
+mod record;
 mod relay;
 mod sound;
 
@@ -344,7 +345,32 @@ fn run(orders: &mut Orders) -> Result<(), String> {
     result
 }
 
+fn note(path: &std::ffi::OsStr) {
+    let mut orders = Orders::default();
+    let recorded = record::run(path.as_ref(), |microphone, until| {
+        let ready = wait(&[0, microphone], until);
+        if ready[0] {
+            orders.fill();
+        }
+        (orders.closed || orders.line().is_some(), ready[1])
+    });
+    match recorded {
+        Ok(seconds) => println!("{seconds}"),
+        Err(error) => {
+            eprintln!("the recording failed: {error}");
+            std::process::exit(1);
+        }
+    }
+}
+
 fn main() {
+    let mut arguments = std::env::args_os().skip(1);
+    if arguments.next().is_some_and(|argument| argument == "--record") {
+        if let Some(path) = arguments.next() {
+            note(&path);
+        }
+        return;
+    }
     if let Err(error) = run(&mut Orders::default()) {
         eprintln!("the call failed: {error}");
         report(&Report::Failed(error));

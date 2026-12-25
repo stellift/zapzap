@@ -9,7 +9,7 @@ use std::io::{self, BufWriter, Read, Write};
 use std::os::fd::AsRawFd;
 use std::os::unix::fs::{DirBuilderExt, MetadataExt};
 use std::path::{Path, PathBuf};
-use std::process::{ChildStdout, Command, Stdio};
+use std::process::{Child, ChildStdout, Command, Stdio};
 use std::time::Instant;
 use wacore::download::{DownloadUtils, Downloadable, MediaRoute, MediaType};
 use wacore::iq::mediaconn::{MediaConnResponse, MediaConnSpec};
@@ -184,6 +184,19 @@ fn status(text: &str) {
     say(&["STATUS", text]);
 }
 
+fn ask_upload() -> wacore_binary::Node {
+    let media = NodeBuilder::new("media_conn").build();
+    NodeBuilder::new("iq")
+        .attrs([("id", UPLOAD_ID), ("to", "s.whatsapp.net"), ("type", "set"), ("xmlns", "w:m")])
+        .children([media])
+        .build()
+}
+
+fn not_recorded() {
+    say(&["RECORDEND"]);
+    status("Não foi possível gravar o áudio.");
+}
+
 fn open_file(path: &Path, extension: &str) {
     let opened = OPENED.contains(&extension)
         && Command::new("xdg-open").arg(path).stdin(Stdio::null()).stdout(Stdio::null()).spawn().is_ok();
@@ -210,6 +223,15 @@ struct Picker {
 struct Upload {
     chat: Jid,
     path: PathBuf,
+    voice: Option<u32>,
+}
+
+struct Recording {
+    chat: Jid,
+    path: PathBuf,
+    child: Child,
+    sending: bool,
+    printed: Vec<u8>,
 }
 
 pub struct Files {
@@ -217,16 +239,18 @@ pub struct Files {
     download: Option<Download>,
     picker: Option<Picker>,
     upload: Option<Upload>,
+    recording: Option<Recording>,
 }
 
 impl Files {
     pub fn new(open: Open) -> Self {
-        Files { open, download: None, picker: None, upload: None }
+        Files { open, download: None, picker: None, upload: None, recording: None }
     }
 
     pub fn descriptor(&self) -> Option<i32> {
         let picker = self.picker.as_ref().map(|picker| picker.output.as_raw_fd());
-        picker.or_else(|| self.download.as_ref().map(|download| download.fetch.descriptor()))
+        let recorder = self.recording.as_ref().filter(|recording| recording.sending).and_then(|recording| recording.child.stdout.as_ref()).map(AsRawFd::as_raw_fd);
+        recorder.or(picker).or_else(|| self.download.as_ref().map(|download| download.fetch.descriptor()))
     }
 
     pub fn deadline(&self) -> Option<Instant> {
@@ -357,23 +381,76 @@ impl Files {
         match std::fs::metadata(&path) {
             Ok(file) if file.is_file() && file.len() > 0 && file.len() <= MAX_UPLOAD => {
                 status("Enviando arquivo...");
-                self.upload = Some(Upload { chat: picker.chat, path });
-                let media = NodeBuilder::new("media_conn").build();
-                output.nodes.push(
-                    NodeBuilder::new("iq")
-                        .attrs([("id", UPLOAD_ID), ("to", "s.whatsapp.net"), ("type", "set"), ("xmlns", "w:m")])
-                        .children([media])
-                        .build(),
-                );
+                self.upload = Some(Upload { chat: picker.chat, path, voice: None });
+                output.nodes.push(ask_upload());
             }
             _ => status("Só dá para enviar arquivos de até 64 MB."),
         }
         output
     }
 
+    pub fn record(&mut self, chat: Jid, program: &Path) {
+        self.cancel_recording();
+        let spawned = cache_directory().and_then(|directory| {
+            let path = directory.join("voice.ogg");
+            let child = Command::new(program).arg("--record").arg(&path).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn()?;
+            Ok(Recording { chat, path, child, sending: false, printed: Vec::new() })
+        });
+        match spawned {
+            Ok(recording) => self.recording = Some(recording),
+            Err(error) => {
+                eprintln!("cannot record: {error}");
+                not_recorded();
+            }
+        }
+    }
+
+    pub fn send_recording(&mut self) {
+        if let Some(recording) = self.recording.as_mut() {
+            recording.sending = true;
+            drop(recording.child.stdin.take());
+        }
+    }
+
+    pub fn cancel_recording(&mut self) {
+        if let Some(mut recording) = self.recording.take() {
+            let _ = recording.child.kill();
+            let _ = recording.child.wait();
+            let _ = std::fs::remove_file(&recording.path);
+        }
+    }
+
+    fn recorded(&mut self) -> send::Output {
+        let mut output = send::Output::default();
+        let Some(recording) = self.recording.as_mut().filter(|recording| recording.sending) else { return output };
+        let Some(printed) = recording.child.stdout.as_mut() else { return output };
+        if !history::readable(printed.as_raw_fd()) {
+            return output;
+        }
+        let mut chunk = [0u8; 32];
+        let count = printed.read(&mut chunk).unwrap_or(0);
+        if count > 0 && recording.printed.len() < 32 {
+            recording.printed.extend_from_slice(&chunk[..count]);
+            return output;
+        }
+        let Some(recording) = self.recording.take() else { return output };
+        let seconds = std::str::from_utf8(&recording.printed).ok().and_then(|seconds| seconds.trim().parse().ok());
+        match seconds {
+            Some(seconds) if self.upload.is_none() => {
+                status("Enviando áudio...");
+                self.upload = Some(Upload { chat: recording.chat, path: recording.path, voice: Some(seconds) });
+                output.nodes.push(ask_upload());
+            }
+            _ => not_recorded(),
+        }
+        output
+    }
+
     pub fn step(&mut self) -> send::Output {
         self.receive();
-        self.choose()
+        let mut output = self.recorded();
+        output.nodes.append(&mut self.choose().nodes);
+        output
     }
 
     pub fn handle(&mut self, signal: &SignalStore, device: &Device, outbox: &mut send::Outbox, node: &NodeRef<'_>) -> Result<send::Output> {
@@ -392,8 +469,18 @@ impl Files {
             .map_err(io::Error::other)
             .and_then(|connection| self.send_up(&connection, &upload.path, &sealed));
         let _ = std::fs::remove_file(&sealed);
+        if upload.voice.is_some() {
+            let _ = std::fs::remove_file(&upload.path);
+        }
         let message = match message {
-            Ok(message) => message,
+            Ok(mut message) => {
+                if let (Some(seconds), Some(audio)) = (upload.voice, message.audio_message.as_option()) {
+                    let mut audio = audio.clone();
+                    (audio.ptt, audio.seconds) = (Some(true), Some(seconds));
+                    message.audio_message = audio.into();
+                }
+                message
+            }
             Err(error) => {
                 eprintln!("cannot send the file: {error}");
                 status("Não foi possível enviar o arquivo.");

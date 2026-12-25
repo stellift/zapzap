@@ -327,6 +327,7 @@ fn handle_line(line: &[u8], screen: &mut Screen, notice: &mut Notice, chat: &mut
                 chat.set_starred(chat_id, id, flag == b"1");
             }
         }
+        b"RECORDEND" => chat.recording = None,
         b"MUTED" => {
             let mut parts = rest.splitn(2, |&b| b == b'\t');
             if let (Some(chat_id), Some(flag)) = (parts.next().and_then(number), parts.next()) {
@@ -644,6 +645,7 @@ unsafe fn run(envp: *const *const u8) -> ! {
                                 Hit::Send => chat.send(),
                                 Hit::Media(index) => chat.open_media(index),
                                 Hit::Attach => chat.attach(),
+                                Hit::Record => chat.record(),
                                 _ => {}
                             }
                         }

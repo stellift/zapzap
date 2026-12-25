@@ -233,6 +233,8 @@ pub fn run() {
             }
             Ok(Command::OpenFile { chat, id }) => eprintln!("[demo] open {id} in chat {chat}"),
             Ok(Command::Attach { chat }) => eprintln!("[demo] attach a file in chat {chat}"),
+            Ok(Command::Record { chat }) => eprintln!("[demo] recording for chat {chat}"),
+            Ok(Command::RecordSend | Command::RecordCancel) => {}
             Ok(Command::Older { chat, .. }) => {
                 let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |elapsed| elapsed.as_secs() as i64);
                 let page = older_pages.get_mut(chat).map_or(2, |pages| std::mem::replace(pages, pages.saturating_add(1)));

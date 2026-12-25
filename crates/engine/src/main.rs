@@ -1015,6 +1015,10 @@ async fn serve_commands(shared: Shared, client: Arc<Client>, mut commands: mpsc:
             Command::OpenFile { .. } | Command::Attach { .. } => {
                 say(&["STATUS", "Este motor ainda não abre nem envia arquivos."]);
             }
+            Command::Record { .. } | Command::RecordSend | Command::RecordCancel => {
+                say(&["RECORDEND"]);
+                say(&["STATUS", "Este motor ainda não grava áudio."]);
+            }
             Command::Hangup => hang_up(&shared, &client).await,
             Command::CallMute { muted } => {
                 let mut state = shared.lock().expect("state");

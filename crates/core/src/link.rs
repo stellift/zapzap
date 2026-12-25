@@ -7,6 +7,9 @@ const BRASILIA_OFFSET_SECONDS: i64 = -3 * 3600;
 pub enum Command {
     OpenFile { chat: usize, id: String },
     Attach { chat: usize },
+    Record { chat: usize },
+    RecordSend,
+    RecordCancel,
     Send { chat: usize, text: String },
     Delete { chat: usize, id: String },
     React { chat: usize, id: String, emoji: String },
@@ -101,6 +104,9 @@ pub fn parse_command(line: &str) -> Option<Command> {
         let (chat, id) = rest.split_once('\t')?;
         return Some(Command::OpenFile { chat: chat.parse().ok()?, id: id.to_string() });
     }
+    if let Some(rest) = line.strip_prefix("RECORD\t") {
+        return Some(Command::Record { chat: rest.parse().ok()? });
+    }
     if let Some(rest) = line.strip_prefix("ATTACH\t") {
         return Some(Command::Attach { chat: rest.parse().ok()? });
     }
@@ -150,6 +156,8 @@ pub fn parse_command(line: &str) -> Option<Command> {
         ("SEND", Some(chat), Some(text)) => Some(Command::Send { chat: chat.parse().ok()?, text: typed(text) }),
         ("DIAL", Some(name), None) => Some(Command::Dial { name: name.to_string() }),
         ("ANSWER", None, None) => Some(Command::Answer),
+        ("RECORDSEND", None, None) => Some(Command::RecordSend),
+        ("RECORDCANCEL", None, None) => Some(Command::RecordCancel),
         ("HANGUP", None, None) => Some(Command::Hangup),
         ("OPENCHAT", Some(name), None) => Some(Command::OpenChat { name: name.to_string() }),
         ("CONTACTS", Some(query), None) => Some(Command::Contacts { query: query.to_string() }),

@@ -1909,6 +1909,12 @@ fn input_bar(c: &mut Canvas, x0: i32, chat: &Chat) {
     let baseline = y + INPUT_H / 2 + 5;
     let draft = chat.draft.text();
     let text_x = box_x + TEXT_INSET;
+    if chat.recording == Some(chat.selected) {
+        font::draw(c, text_x, baseline, INPUT_TEXT, TEXT_SECONDARY, "Gravando... clique no botão para enviar, Esc cancela");
+        let (send_x, send_y) = send_center(c.w, c.h);
+        icon_send(c, send_x, send_y);
+        return;
+    }
     if draft.is_empty() {
         font::draw(c, text_x, baseline, INPUT_TEXT, TEXT_SECONDARY, "Digite uma mensagem");
         if chat.focus == Focus::Message && chat.caret_on && chat.window_focused {
@@ -1976,6 +1982,7 @@ pub enum Hit {
     HoverButton(usize),
     Media(usize),
     Attach,
+    Record,
     Quote(usize),
     MenuReply,
     MenuCopy,
@@ -2174,8 +2181,11 @@ pub fn hit_test(x: i32, y: i32, window_w: i32, window_h: i32, chat: &Chat) -> Hi
             return Hit::Attach;
         }
         let (send_x, send_y) = send_center(window_w, window_h);
-        if !chat.draft.text().is_empty() && (x - send_x).pow(2) + (y - send_y).pow(2) <= SEND_RADIUS * SEND_RADIUS {
-            return Hit::Send;
+        if (x - send_x).pow(2) + (y - send_y).pow(2) <= SEND_RADIUS * SEND_RADIUS {
+            return match chat.recording == Some(chat.selected) || chat.draft.text().is_empty() {
+                true => Hit::Record,
+                false => Hit::Send,
+            };
         }
         let (box_x, box_w) = message_box(side, window_w);
         return if x >= box_x && x < box_x + box_w && y >= window_h - INPUT_H + 6 { Hit::MessageBox(x) } else { Hit::Nothing };

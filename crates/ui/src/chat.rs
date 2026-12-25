@@ -739,6 +739,7 @@ pub struct Chat {
     pub dialpad_open: bool,
     pub call_phase: CallPhase,
     pub muted: bool,
+    pub recording: Option<usize>,
     call_name: Field<NAME_CAPACITY>,
     call_since: i64,
     call_reason: Field<BANNER_CAPACITY>,
@@ -998,6 +999,7 @@ impl Chat {
             dialpad_open: false,
             call_phase: CallPhase::Idle,
             muted: false,
+            recording: None,
             call_name: Field::new(),
             call_since: 0,
             call_reason: Field::new(),
@@ -1758,6 +1760,22 @@ impl Chat {
             self.messages[index].thumb = 1;
         }
         self.thumb_asked = now;
+    }
+
+    pub fn record(&mut self) {
+        if self.recording == Some(self.selected) {
+            self.recording = None;
+            sys::write_all(1, b"RECORDSEND\n");
+        } else if self.open && self.tab == Tab::Chats {
+            self.recording = Some(self.selected);
+            write_command(b"RECORD\t", self.selected, b"\n");
+        }
+    }
+
+    pub fn cancel_recording(&mut self) {
+        if self.recording.take().is_some() {
+            sys::write_all(1, b"RECORDCANCEL\n");
+        }
     }
 
     pub fn attach(&mut self) {
@@ -3150,6 +3168,7 @@ impl Chat {
                     Key::Escape if self.focus == Focus::Find => self.close_find(),
                     Key::Up if self.focus == Focus::Find => self.find_step(false),
                     Key::Down if self.focus == Focus::Find => self.find_step(true),
+                    Key::Escape if self.recording == Some(self.selected) => self.cancel_recording(),
                     Key::Escape if self.focus == Focus::Message && self.reply_to_len > 0 => self.cancel_reply(),
                     Key::Escape if self.focus == Focus::Message && self.open && self.tab == Tab::Chats => self.close_conversation(),
                     Key::Escape if self.focus == Focus::Search => {
