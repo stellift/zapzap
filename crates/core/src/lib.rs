@@ -1,3 +1,5 @@
+#[cfg(windows)]
+pub mod bridge;
 pub mod audio;
 pub mod call;
 pub mod contacts;

@@ -221,6 +221,7 @@ struct Recording {
     chat: Jid,
     path: PathBuf,
     child: Child,
+    output: Watched,
     sending: bool,
     printed: Vec<u8>,
 }
@@ -240,7 +241,7 @@ impl Files {
 
     pub fn descriptor(&self) -> Option<i32> {
         let picker = self.picker.as_ref().map(|picker| picker.output.descriptor);
-        let recorder = self.recording.as_ref().filter(|recording| recording.sending).and_then(|recording| recording.child.stdout.as_ref()).map(platform::child_descriptor);
+        let recorder = self.recording.as_ref().filter(|recording| recording.sending).map(|recording| recording.output.descriptor);
         recorder.or(picker).or_else(|| self.download.as_ref().map(|download| download.fetch.descriptor()))
     }
 
@@ -408,8 +409,9 @@ impl Files {
         }
         let spawned = cache_directory().and_then(|directory| {
             let path = directory.join("voice.ogg");
-            let child = Command::new(program).arg("--record").arg(&path).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn()?;
-            Ok(Recording { chat, path, child, sending: false, printed: Vec::new() })
+            let mut child = Command::new(program).arg("--record").arg(&path).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn()?;
+            let output = platform::watch(child.stdout.take().ok_or(io::ErrorKind::BrokenPipe)?)?;
+            Ok(Recording { chat, path, child, output, sending: false, printed: Vec::new() })
         });
         match spawned {
             Ok(recording) => self.recording = Some(recording),
@@ -438,12 +440,11 @@ impl Files {
     fn recorded(&mut self) -> send::Output {
         let mut output = send::Output::default();
         let Some(recording) = self.recording.as_mut().filter(|recording| recording.sending) else { return output };
-        let Some(printed) = recording.child.stdout.as_mut() else { return output };
-        if !platform::readable(platform::child_descriptor(printed)) {
+        if !platform::readable(recording.output.descriptor) {
             return output;
         }
         let mut chunk = [0u8; 32];
-        let count = printed.read(&mut chunk).unwrap_or(0);
+        let count = recording.output.reader.read(&mut chunk).unwrap_or(0);
         if count > 0 && recording.printed.len() < 32 {
             recording.printed.extend_from_slice(&chunk[..count]);
             return output;

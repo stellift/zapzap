@@ -105,10 +105,6 @@ pub fn socket_descriptor(socket: &TcpStream) -> i32 {
     socket.as_raw_fd()
 }
 
-pub fn child_descriptor(output: &ChildStdout) -> i32 {
-    output.as_raw_fd()
-}
-
 pub fn watch(output: ChildStdout) -> io::Result<Watched> {
     Ok(Watched { descriptor: output.as_raw_fd(), reader: Box::new(output) })
 }
@@ -170,3 +166,7 @@ pub fn notify(name: &str, body: &str) {
 }
 
 pub const CALL_PROGRAM: &str = "zapzap-call";
+
+pub fn audio() -> (bool, bool) {
+    (zapzap_core::audio::microphone_available(), zapzap_core::audio::speaker_available())
+}

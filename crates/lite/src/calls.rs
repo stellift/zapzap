@@ -4,9 +4,9 @@ use crate::send::reach::{encrypt_for, Reach};
 use crate::send::{attribute, is_own, own_address, Event as Sent, Stage};
 use crate::signal_store::{Database, SignalStore};
 use std::io::{self, Read, Write};
-use crate::platform::{self, readable};
+use crate::platform::{self, readable, Watched};
 use std::path::PathBuf;
-use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
+use std::process::{Child, ChildStdin, Command, Stdio};
 use std::time::{Duration, Instant};
 use wacore::libsignal::protocol::error::Result;
 use wacore::libsignal::protocol::{
@@ -89,7 +89,7 @@ enum Phase {
 struct Voice {
     _child: Child,
     input: ChildStdin,
-    output: ChildStdout,
+    output: Watched,
     pending: Vec<u8>,
 }
 
@@ -100,10 +100,8 @@ pub fn program() -> PathBuf {
 }
 
 fn machine_audio() -> Audio {
-    Audio {
-        microphone: zapzap_core::audio::microphone_available(),
-        speaker: zapzap_core::audio::speaker_available(),
-    }
+    let (microphone, speaker) = platform::audio();
+    Audio { microphone, speaker }
 }
 
 fn hex(bytes: &[u8]) -> String {
@@ -157,7 +155,7 @@ impl Voice {
         let mut voice = Voice {
             _child: child,
             input,
-            output,
+            output: platform::watch(output)?,
             pending: Vec::new(),
         };
         voice.write(&setup.line())?;
@@ -170,7 +168,7 @@ impl Voice {
 
     fn read(&mut self) -> Option<Report> {
         let mut chunk = [0; 256];
-        let count = self.output.read(&mut chunk).unwrap_or(0);
+        let count = self.output.reader.read(&mut chunk).unwrap_or(0);
         if count == 0 || self.pending.len() > MAX_REPORT {
             return Some(Report::Failed("the voice program ended".into()));
         }
@@ -296,7 +294,7 @@ impl Calls {
 
     pub fn descriptor(&self) -> Option<i32> {
         let voice = self.live.as_ref()?.voice.as_ref()?;
-        Some(platform::child_descriptor(&voice.output))
+        Some(voice.output.descriptor)
     }
 
     pub fn deadline(&self) -> Option<Instant> {
@@ -464,7 +462,7 @@ impl Calls {
         let Some(live) = self.live.as_mut() else {
             return output;
         };
-        let ready = |voice: &&mut Voice| readable(platform::child_descriptor(&voice.output));
+        let ready = |voice: &&mut Voice| readable(voice.output.descriptor);
         let report = live
             .voice
             .as_mut()

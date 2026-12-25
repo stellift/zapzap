@@ -1,7 +1,10 @@
 mod codec;
 mod record;
 mod relay;
+#[cfg_attr(windows, path = "sound_windows.rs")]
 mod sound;
+#[cfg_attr(windows, path = "system_windows.rs")]
+mod system;
 
 use bytes::Bytes;
 use codec::Codec;
@@ -9,7 +12,6 @@ use relay::Relay;
 use sound::Sound;
 use std::io::Write;
 use std::net::{IpAddr, SocketAddr};
-use std::os::fd::RawFd;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use wacore::voip::relay_parse::WEB_CLIENT_RELAY_PORT;
 use wacore::voip::{
@@ -21,20 +23,6 @@ use zapzap_core::voice::{Order, Report, Setup};
 const DIAL_TIMEOUT: Duration = Duration::from_secs(12);
 const SILENCE: Duration = Duration::from_secs(20);
 const MAX_LINE: usize = 16 * 1024;
-const READABLE: i16 = 1;
-
-#[repr(C)]
-struct PollDescriptor {
-    descriptor: RawFd,
-    events: i16,
-    found: i16,
-}
-
-unsafe extern "C" {
-    fn poll(descriptors: *mut PollDescriptor, count: u64, timeout: i32) -> i32;
-    fn read(descriptor: i32, buffer: *mut std::ffi::c_void, length: usize) -> isize;
-}
-
 struct Random;
 
 impl TxIdSource for Random {
@@ -52,11 +40,11 @@ struct Orders {
 impl Orders {
     fn fill(&mut self) {
         let mut chunk = [0u8; 512];
-        let count = unsafe { read(0, chunk.as_mut_ptr().cast(), chunk.len()) };
-        if count <= 0 || self.pending.len() > MAX_LINE {
+        let count = system::read_input(&mut chunk);
+        if count == 0 || self.pending.len() > MAX_LINE {
             self.closed = true;
         } else {
-            self.pending.extend_from_slice(&chunk[..count as usize]);
+            self.pending.extend_from_slice(&chunk[..count]);
         }
     }
 
@@ -73,19 +61,9 @@ fn report(report: &Report) {
     let _ = output.flush();
 }
 
-fn wait(descriptors: &[RawFd], until: Instant) -> Vec<bool> {
-    let mut waiting: Vec<PollDescriptor> = descriptors
-        .iter()
-        .map(|&descriptor| PollDescriptor {
-            descriptor,
-            events: READABLE,
-            found: 0,
-        })
-        .collect();
+fn wait(descriptors: &[i32], until: Instant) -> Vec<bool> {
     let left = until.saturating_duration_since(Instant::now());
-    let left = left.as_micros().div_ceil(1000).min(1000) as i32;
-    unsafe { poll(waiting.as_mut_ptr(), waiting.len() as u64, left) };
-    waiting.iter().map(|one| one.found != 0).collect()
+    system::wait(descriptors, left.as_micros().div_ceil(1000).min(1000) as i32)
 }
 
 fn audio(setup: &Setup) -> Result<AudioConfig, String> {
@@ -249,8 +227,8 @@ fn connect(setup: &Setup, orders: &mut Orders) -> Result<Option<Relay>, String> 
     let mut trouble = String::from("the relay did not answer");
     while Instant::now() < limit {
         let next = relays.iter().map(Relay::deadline).min().unwrap_or(limit);
-        let mut descriptors: Vec<RawFd> = relays.iter().map(Relay::descriptor).collect();
-        descriptors.push(0);
+        let mut descriptors: Vec<i32> = relays.iter().map(Relay::descriptor).collect();
+        descriptors.push(system::input_descriptor());
         if wait(&descriptors, next.min(limit)).last() == Some(&true) {
             orders.fill();
             if orders.closed {
@@ -294,7 +272,7 @@ fn talk(voice: &mut Voice, relay: &mut Relay, orders: &mut Orders) -> Result<(),
         let next = [voice.deadline(), Some(relay.deadline()), Some(silent)];
         let next = next.into_iter().flatten().min().unwrap_or(silent);
         let microphone = voice.sound.as_ref().map_or(-1, Sound::descriptor);
-        let ready = wait(&[relay.descriptor(), 0, microphone], next);
+        let ready = wait(&[relay.descriptor(), system::input_descriptor(), microphone], next);
         if ready[1] {
             orders.fill();
             if orders.closed {
@@ -348,7 +326,7 @@ fn run(orders: &mut Orders) -> Result<(), String> {
 fn note(path: &std::ffi::OsStr) {
     let mut orders = Orders::default();
     let recorded = record::run(path.as_ref(), |microphone, until| {
-        let ready = wait(&[0, microphone], until);
+        let ready = wait(&[system::input_descriptor(), microphone], until);
         if ready[0] {
             orders.fill();
         }

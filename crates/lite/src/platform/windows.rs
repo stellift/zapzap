@@ -1,13 +1,14 @@
 use super::Watched;
 use std::ffi::c_void;
 use std::fs::File;
-use std::io::{self, Read, Write};
-use std::net::{TcpListener, TcpStream};
+use std::io::{self, Read};
+use std::net::TcpStream;
 use std::os::windows::io::AsRawSocket;
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{ChildStdout, Command, Stdio};
 use std::sync::OnceLock;
+use zapzap_core::bridge::bridge;
 
 const POLLIN: i16 = 0x0300;
 const NO_WINDOW: u32 = 0x0800_0000;
@@ -59,26 +60,6 @@ pub fn sleep(_: &[(usize, usize); 4], descriptors: [i32; WAITED], timeout_ms: i3
     wait(descriptors, timeout_ms)
 }
 
-fn bridge(mut source: impl Read + Send + 'static) -> io::Result<TcpStream> {
-    let listener = TcpListener::bind(("127.0.0.1", 0))?;
-    let mut writer = TcpStream::connect(listener.local_addr()?)?;
-    let reader = loop {
-        let (reader, from) = listener.accept()?;
-        if from == writer.local_addr()? {
-            break reader;
-        }
-    };
-    std::thread::Builder::new().stack_size(64 * 1024).spawn(move || {
-        let mut chunk = [0u8; 512];
-        while let Ok(count) = source.read(&mut chunk) {
-            if count == 0 || writer.write_all(&chunk[..count]).is_err() {
-                break;
-            }
-        }
-    })?;
-    Ok(reader)
-}
-
 fn input() -> Option<&'static TcpStream> {
     static INPUT: OnceLock<Option<TcpStream>> = OnceLock::new();
     INPUT.get_or_init(|| bridge(io::stdin()).ok()).as_ref()
@@ -94,10 +75,6 @@ pub fn read_input(buffer: &mut [u8]) -> usize {
 
 pub fn socket_descriptor(socket: &TcpStream) -> i32 {
     socket.as_raw_socket() as i32
-}
-
-pub fn child_descriptor(_: &ChildStdout) -> i32 {
-    -1
 }
 
 pub fn watch(output: ChildStdout) -> io::Result<Watched> {
@@ -149,6 +126,20 @@ pub fn choose_file() -> io::Result<Watched> {
 
 pub const NO_PICKER: &str = "Não foi possível abrir a escolha de arquivos.";
 
-pub fn notify(_: &str, _: &str) {}
+pub fn notify(name: &str, body: &str) {
+    let script = "[Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType = WindowsRuntime] | Out-Null; $x = [Windows.UI.Notifications.ToastNotificationManager]::GetTemplateContent([Windows.UI.Notifications.ToastTemplateType]::ToastText02); $t = $x.GetElementsByTagName('text'); $t.Item(0).AppendChild($x.CreateTextNode($env:ZAPZAP_TITLE)) | Out-Null; $t.Item(1).AppendChild($x.CreateTextNode($env:ZAPZAP_BODY)) | Out-Null; [Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier('{1AC14E77-02E7-4E5D-B744-2EB1AE5198B7}\\WindowsPowerShell\\v1.0\\powershell.exe').Show([Windows.UI.Notifications.ToastNotification]::new($x))";
+    let _ = quiet("powershell").args(["-NoProfile", "-Command", script]).env("ZAPZAP_TITLE", name).env("ZAPZAP_BODY", body).spawn();
+}
 
 pub const CALL_PROGRAM: &str = "zapzap-call.exe";
+
+#[link(name = "winmm")]
+extern "system" {
+    fn waveInGetNumDevs() -> u32;
+    fn waveOutGetNumDevs() -> u32;
+}
+
+pub fn audio() -> (bool, bool) {
+    let allowed = std::env::var_os(zapzap_core::audio::NO_AUDIO_VARIABLE).is_none();
+    unsafe { (allowed && waveInGetNumDevs() > 0, allowed && waveOutGetNumDevs() > 0) }
+}

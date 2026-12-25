@@ -1,8 +1,6 @@
 use crate::codec::Codec;
 use crate::sound::Sound;
-use std::fs::File;
 use std::io::{self, BufWriter, Write};
-use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
@@ -67,7 +65,7 @@ pub fn run(path: &Path, mut stopped: impl FnMut(i32, Instant) -> (bool, bool)) -
     let written = |error: io::Error| format!("cannot write the recording: {error}");
     let mut codec = Codec::new()?;
     let mut sound = Sound::open(false).map_err(|error| format!("no sound: {error}"))?;
-    let file = File::options().create(true).write(true).truncate(true).mode(0o600).open(path).map_err(written)?;
+    let file = crate::system::private_file(path).map_err(written)?;
     let mut ogg = Ogg::start(BufWriter::with_capacity(4096, file)).map_err(written)?;
     let (mut frames, mut held) = (0, Vec::new());
     while frames < MAX_FRAMES {

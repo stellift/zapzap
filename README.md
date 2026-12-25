@@ -14,7 +14,7 @@ O motor usa uma cópia enxuta do [whatsapp-rust](https://github.com/jlucaso1/wha
 - Linux (interface + motor + demo): `scripts/fetch-fork.sh && scripts/build-linux.sh && scripts/build-engine.sh` (Rust nightly com `rust-src`; com `musl-gcc` instalado e o alvo `x86_64-unknown-linux-musl`, o motor sai estático e usa menos memória); rode com `scripts/run-linux.sh` (ou `--demo`). O tema é claro; para o escuro, defina `ZAPZAP_THEME=dark`.
 - Linux, motor mínimo (experimental, bem menos memória): além do `cmake` (para a libopus das ligações), compile com `for p in zapzap-lite zapzap-call; do ZAPZAP_PACKAGE=$p scripts/build-engine.sh; done`; rode com `scripts/run-linux.sh --lite` ou instale com `scripts/install-linux.sh --lite`.
 - Windows (experimental): `cargo build --release -p zapzap-engine` e `scripts/build-windows.sh` (nightly com `rust-src`). Deixe `zapzap-ui.exe` e `zapzap-engine.exe` na mesma pasta e abra o `zapzap-ui.exe` (na release ele se chama `zapzap.exe`). Os erros do motor ficam em `%LOCALAPPDATA%\zapzap\zapzap.log`.
-- Windows, motor mínimo (experimental, nunca usado com uma conta): `cargo build --release -p zapzap-lite`, deixe `zapzap-lite.exe` ao lado do `zapzap-ui.exe` e abra com `zapzap-ui.exe --lite`. Ainda sem ligações, gravação de voz e notificações.
+- Windows, motor mínimo (experimental, nunca usado com uma conta): `cargo build --release -p zapzap-lite`, deixe `zapzap-lite.exe` ao lado do `zapzap-ui.exe` e abra com `zapzap-ui.exe --lite`. Para ligações e voz, compile também `zapzap-call` e deixe o `zapzap-call.exe` na mesma pasta.
 - macOS e FreeBSD: só o motor e o núcleo de demonstração (`cargo build --release -p zapzap-engine -p zapzap-core --bins`). A interface ainda não existe para esses sistemas.
 
 ## Instalar (Linux)

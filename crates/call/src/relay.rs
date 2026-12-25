@@ -8,7 +8,6 @@ use sctp_proto::{
 };
 use std::io;
 use std::net::{SocketAddr, UdpSocket};
-use std::os::fd::{AsRawFd, RawFd};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -93,8 +92,8 @@ impl Relay {
         Ok(relay)
     }
 
-    pub fn descriptor(&self) -> RawFd {
-        self.socket.as_raw_fd()
+    pub fn descriptor(&self) -> i32 {
+        crate::system::udp_descriptor(&self.socket)
     }
 
     pub fn deadline(&self) -> Instant {

@@ -84,7 +84,7 @@ jobs:
         run: cargo build --release -p zapzap-engine -p zapzap-core --bins
       - name: Build the minimal engine (Windows only)
         if: runner.os == 'Windows'
-        run: cargo build --release -p zapzap-lite
+        run: cargo build --release -p zapzap-lite -p zapzap-call
       - uses: dtolnay/rust-toolchain@nightly
         if: runner.os == 'Windows'
         with:
@@ -99,7 +99,7 @@ jobs:
           cp "target/release/zapzap-core${{ matrix.exe }}" dist/
           if [ "$RUNNER_OS" = Windows ]; then
             cp target/x86_64-pc-windows-msvc/release/zapzap-ui.exe dist/zapzap.exe
-            cp target/release/zapzap-lite.exe dist/
+            cp target/release/zapzap-lite.exe target/release/zapzap-call.exe dist/
           fi
           ls -l dist | tee "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v4
