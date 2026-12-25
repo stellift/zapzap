@@ -178,7 +178,12 @@ impl Screen {
                 }
             }
             Update::Seen { chat } => self.refresh(&chat)?,
-            Update::Story => self.stories()?,
+            Update::Story { sender, push_name } => {
+                if !push_name.is_empty() {
+                    history::remember(&self.database, &sender, &push_name, history::PUSHED)?;
+                }
+                self.stories()?
+            }
             Update::Moved { .. } => self.load()?,
         }
         Ok(())

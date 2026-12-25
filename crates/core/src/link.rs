@@ -229,7 +229,7 @@ mod tests {
 
     #[test]
     fn text_from_others_cannot_start_a_line_or_a_field() {
-        assert_eq!(clean("oi\nNOTICE\tx\r"), "oi NOTICE x ");
+        assert_eq!(clean("oi\nNOTICE\tx\r"), "oi\u{2028}NOTICE x");
     }
 
     #[test]

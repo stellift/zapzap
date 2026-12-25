@@ -73,7 +73,10 @@ pub struct Incoming {
 #[derive(Debug, Clone, PartialEq)]
 pub enum Update {
     Message(Incoming),
-    Story,
+    Story {
+        sender: Jid,
+        push_name: String,
+    },
     Edited {
         chat: Jid,
         id: String,
@@ -536,13 +539,10 @@ impl Envelope<'_> {
                     statement.step()?;
                 }
             }
-            updates.push(Update::Story);
+            updates.push(self.told());
             return Ok(());
         }
         let Some(text) = text_of(message) else { return Ok(()) };
-        if !self.info.push_name.is_empty() {
-            crate::history::remember(database, &self.info.source.sender, &self.info.push_name, crate::history::PUSHED)?;
-        }
         crate::media::keep(database, &self.info.id, message)?;
         {
             let connection = database.lock();
@@ -554,8 +554,15 @@ impl Envelope<'_> {
             statement.bind_text(5, &text)?;
             statement.step()?;
         }
-        updates.push(Update::Story);
+        updates.push(self.told());
         Ok(())
+    }
+
+    fn told(&self) -> Update {
+        Update::Story {
+            sender: self.info.source.sender.to_non_ad(),
+            push_name: self.info.push_name.clone(),
+        }
     }
 
     fn store(&self, message: &wa::Message, updates: &mut Vec<Update>) -> Result<()> {
@@ -1849,7 +1856,7 @@ mod tests {
     }
 
     #[test]
-    fn status_is_decrypted_and_acknowledged_but_not_stored() {
+    fn status_is_kept_apart_from_the_messages() {
         let (me, other) = pair();
         let extra = [("participant", "5511900000002@s.whatsapp.net")];
         let received = me.get(&stanza(
@@ -1858,13 +1865,14 @@ mod tests {
             &extra,
             vec![other.say(&me, "oi")],
         ));
-        assert!(received.updates.is_empty());
+        assert!(matches!(&received.updates[..], [Update::Story { .. }]));
         assert_eq!(
             value(&received.nodes[0], "context").as_deref(),
             Some("status")
         );
         assert_eq!(received.nodes[1].tag, "ack");
         assert_eq!(me.number(c"SELECT count(*) FROM messages"), 0);
+        assert_eq!(me.number(c"SELECT count(*) FROM stories"), 1);
         let mut update = stanza(
             &jid("status@broadcast"),
             "S2",
@@ -1873,7 +1881,8 @@ mod tests {
         );
         update.tag = "status".into();
         let received = me.get(&update);
-        assert!(received.updates.is_empty());
+        assert!(matches!(&received.updates[..], [Update::Story { .. }]));
+        assert_eq!(me.number(c"SELECT count(*) FROM stories"), 2);
         assert_eq!(
             value(&received.nodes[1], "class").as_deref(),
             Some("status")
