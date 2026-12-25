@@ -703,6 +703,8 @@ unsafe fn run(envp: *const *const u8) -> ! {
                                 Hit::Find(FindHit::Close) => chat.close_find(),
                                 Hit::Conversation => chat.focus = Focus::Message,
                                 Hit::Send => chat.send(),
+                                Hit::Media(index) => chat.open_media(index),
+                                Hit::Attach => chat.attach(),
                                 _ => {}
                             }
                         }

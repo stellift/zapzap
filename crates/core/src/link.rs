@@ -9,6 +9,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 const BRASILIA_OFFSET_SECONDS: i64 = -3 * 3600;
 
 pub enum Command {
+    OpenFile { chat: usize, id: String },
+    Attach { chat: usize },
     Send { chat: usize, text: String },
     /// Delete for everyone the message of ours with this id.
     Delete { chat: usize, id: String },
@@ -99,6 +101,13 @@ pub fn parse_command(line: &str) -> Option<Command> {
     if let Some(rest) = line.strip_prefix("THUMB\t") {
         let mut fields = rest.splitn(2, '\t');
         return Some(Command::Thumb { chat: fields.next()?.parse().ok()?, id: fields.next()?.to_string() });
+    }
+    if let Some(rest) = line.strip_prefix("OPENFILE\t") {
+        let (chat, id) = rest.split_once('\t')?;
+        return Some(Command::OpenFile { chat: chat.parse().ok()?, id: id.to_string() });
+    }
+    if let Some(rest) = line.strip_prefix("ATTACH\t") {
+        return Some(Command::Attach { chat: rest.parse().ok()? });
     }
     if let Some(rest) = line.strip_prefix("OLDER\t") {
         let mut fields = rest.splitn(2, '\t');

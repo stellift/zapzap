@@ -1223,6 +1223,28 @@ pub fn quote_at(chat: &Chat, x: i32, y: i32, window_w: i32) -> Option<usize> {
     found
 }
 
+pub fn media_at(chat: &Chat, x: i32, y: i32, window_w: i32) -> Option<usize> {
+    let side = sidebar_width(window_w);
+    let top = HEADER_H - chat.conversation_scroll;
+    let mut found = None;
+    chat.place(|message, at, _| {
+        let (_, block_h) = message.block();
+        if block_h == 0 {
+            return;
+        }
+        let shape = chat.shape_of(message);
+        let width = shape.width + 2 * BUBBLE_PAD_X;
+        let left = if message.outgoing { window_w - BUBBLE_MARGIN - 4 - width } else { side + BUBBLE_MARGIN };
+        let author_h = if message.author().is_empty() { 0 } else { crate::chat::AUTHOR_H };
+        let quote_h = if chat.quoted_by(message).is_some() { QUOTE_H } else { 0 };
+        let (bx, by) = (left + BUBBLE_PAD_X, top + at + BUBBLE_PAD_Y + author_h + quote_h);
+        if x >= bx && x < bx + width - 2 * BUBBLE_PAD_X && y >= by && y < by + block_h {
+            found = Some(chat.index_of(message));
+        }
+    });
+    found
+}
+
 // ---- find in the conversation
 
 const FIND_BAR_H: i32 = 56;
@@ -2083,6 +2105,8 @@ pub enum Hit {
     Reaction(usize),
     ReactionMore,
     HoverButton(usize),
+    Media(usize),
+    Attach,
     Quote(usize),
     MenuReply,
     MenuCopy,
@@ -2277,6 +2301,9 @@ pub fn hit_test(x: i32, y: i32, window_w: i32, window_h: i32, chat: &Chat) -> Hi
         if (x - smiley_x).pow(2) + (y - smiley_y).pow(2) <= 16 * 16 {
             return Hit::EmojiButton;
         }
+        if (x - (side + 36)).pow(2) + (y - smiley_y).pow(2) <= 16 * 16 {
+            return Hit::Attach;
+        }
         let (send_x, send_y) = send_center(window_w, window_h);
         if !chat.draft.text().is_empty() && (x - send_x).pow(2) + (y - send_y).pow(2) <= SEND_RADIUS * SEND_RADIUS {
             return Hit::Send;
@@ -2300,6 +2327,9 @@ pub fn hit_test(x: i32, y: i32, window_w: i32, window_h: i32, chat: &Chat) -> Hi
         }
     }
     if y >= HEADER_H {
+        if let Some(index) = media_at(chat, x, y, window_w) {
+            return Hit::Media(index);
+        }
         return quote_at(chat, x, y, window_w).map_or(Hit::Conversation, Hit::Quote);
     }
     Hit::Nothing

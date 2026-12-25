@@ -1959,6 +1959,25 @@ impl Chat {
         self.thumb_asked = now;
     }
 
+    pub fn attach(&mut self) {
+        if self.open && self.tab == Tab::Chats {
+            write_command(b"ATTACH\t", self.selected, b"\n");
+        }
+    }
+
+    pub fn open_media(&mut self, index: usize) {
+        self.focus = Focus::Message;
+        if index >= self.message_count || self.messages[index].id_len == 0 {
+            return;
+        }
+        let (id, id_len) = (self.messages[index].id, self.messages[index].id_len as usize);
+        let mut line = [0u8; ID_CAPACITY + 16];
+        let head = write_send_head(&mut line, b"OPENFILE\t", self.selected);
+        line[head..head + id_len].copy_from_slice(&id[..id_len]);
+        line[head + id_len] = b'\n';
+        sys::write_all(1, &line[..head + id_len + 1]);
+    }
+
     /// An older message of `chat` from the core (`PAST`): it goes before the conversation's first one.
     pub fn receive_older(&mut self, chat: usize, outgoing: bool, read: bool, time: &str, id: &str, reply: &str, text: &str) {
         if chat >= MAX_CHATS || !self.conversations[chat].used {

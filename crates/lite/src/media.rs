@@ -3,7 +3,7 @@ use wacore::libsignal::protocol::error::Result;
 use wacore::proto_helpers::MessageExt;
 use waproto::whatsapp as wa;
 
-pub const SCHEMA: &std::ffi::CStr = c"CREATE TABLE IF NOT EXISTS media(id TEXT PRIMARY KEY NOT NULL, kind INTEGER NOT NULL, width INTEGER NOT NULL, height INTEGER NOT NULL, label TEXT NOT NULL, caption TEXT NOT NULL, thumb BLOB NOT NULL) WITHOUT ROWID";
+pub const SCHEMA: &std::ffi::CStr = c"CREATE TABLE IF NOT EXISTS media(id TEXT PRIMARY KEY NOT NULL, kind INTEGER NOT NULL, width INTEGER NOT NULL, height INTEGER NOT NULL, label TEXT NOT NULL, caption TEXT NOT NULL, thumb BLOB NOT NULL) WITHOUT ROWID; CREATE TABLE IF NOT EXISTS files(id TEXT PRIMARY KEY NOT NULL, kind INTEGER NOT NULL, path TEXT NOT NULL, key BLOB NOT NULL, encrypted BLOB NOT NULL, plain BLOB NOT NULL, size INTEGER NOT NULL, extension TEXT NOT NULL) WITHOUT ROWID; CREATE TRIGGER IF NOT EXISTS files_gone AFTER DELETE ON media BEGIN DELETE FROM files WHERE id=old.id; END";
 
 pub const THUMB_SIDE: usize = 48;
 
@@ -98,6 +98,7 @@ pub fn decode_thumbnail(jpeg: &[u8]) -> Option<(usize, usize, Vec<u8>)> {
 
 pub fn keep(database: &Database, id: &str, message: &wa::Message) -> Result<()> {
     let Some(media) = media_of(message) else { return Ok(()) };
+    crate::files::keep(database, id, message)?;
     let connection = database.lock();
     let mut statement = connection.prepare(c"INSERT OR IGNORE INTO media(id, kind, width, height, label, caption, thumb) VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7)")?;
     statement.bind_text(1, id)?;

@@ -1,6 +1,7 @@
 mod appstate;
 mod backlog;
 mod calls;
+mod files;
 mod history;
 mod idle;
 mod media;
@@ -74,13 +75,13 @@ struct Session<'a> {
     input: &'a mut idle::Input,
     sent: u32,
     pulse: pulse::Pulse,
-    others: [i32; 2],
+    others: [i32; 3],
 }
 
 impl<'a> Session<'a> {
     fn open(device: &Device, input: &'a mut idle::Input) -> Result<Self, Failure> {
         let socket = net::WebSocket::open(&BASE64_STANDARD.encode(random::<16>()?))?;
-        let mut session = Session { socket, frames: FrameDecoder::new(), write: None, read: None, idle: idle::Idle::new()?, input, sent: 0, pulse: pulse::Pulse::new(Instant::now()), others: [-1; 2] };
+        let mut session = Session { socket, frames: FrameDecoder::new(), write: None, read: None, idle: idle::Idle::new()?, input, sent: 0, pulse: pulse::Pulse::new(Instant::now()), others: [-1; 3] };
         let payload = waproto::codec::client_payload_to_vec(&device.get_client_payload());
         let mut handshake = XxHandshakeState::new(device.noise_key.clone(), payload, &WA_CONN_HEADER)?;
         let hello = handshake.build_client_hello()?;
@@ -314,7 +315,7 @@ fn pause(input: &mut idle::Input, idle: &idle::Idle, time: Duration, mut handle:
             return;
         }
         let left = deadline.map_or(until, |at| at.min(until)).saturating_duration_since(now);
-        if idle.wait(-1, [-1, descriptor], left.as_millis() as i32 + 1).input {
+        if idle.wait(-1, [-1, descriptor, -1], left.as_millis() as i32 + 1).input {
             input.fill();
         }
     }
@@ -478,6 +479,25 @@ fn call_command(signal: &SignalStore, device: &Device, screen: &ui::Screen, call
     }))
 }
 
+fn file_command(signal: &SignalStore, screen: &ui::Screen, files: &mut files::Files, line: &str) -> bool {
+    match parse_command(line) {
+        Some(Command::OpenFile { chat, id }) => {
+            if screen.chat(chat).is_some() {
+                if let Err(error) = files.show(signal.database(), &id) {
+                    eprintln!("cannot open the file: {error}");
+                }
+            }
+        }
+        Some(Command::Attach { chat }) => {
+            if let Some(to) = screen.chat(chat) {
+                files.pick(to);
+            }
+        }
+        _ => return false,
+    }
+    true
+}
+
 const UPLOAD_ID: &str = "prekeys";
 
 fn upload_keys(session: &mut Session<'_>, signal: &SignalStore, device: &Device) -> Result<PreKeyUploadSpec, Failure> {
@@ -490,7 +510,7 @@ fn upload_keys(session: &mut Session<'_>, signal: &SignalStore, device: &Device)
     Ok(spec)
 }
 
-fn serve(mut session: Session<'_>, store: &store::Store, signal: &SignalStore, screen: &mut ui::Screen, outbox: &mut send::Outbox, device: &mut Device, pace: &mut pace::Pace, history: &mut history::History, calls: &mut calls::Calls, settings: &mut appstate::AppState, older: &mut older::Older, numbers: &mut number::Numbers) -> Result<End, Failure> {
+fn serve(mut session: Session<'_>, store: &store::Store, signal: &SignalStore, screen: &mut ui::Screen, outbox: &mut send::Outbox, device: &mut Device, pace: &mut pace::Pace, history: &mut history::History, calls: &mut calls::Calls, settings: &mut appstate::AppState, older: &mut older::Older, numbers: &mut number::Numbers, files: &mut files::Files) -> Result<End, Failure> {
     let mut upload: Option<PreKeyUploadSpec> = None;
     let mut references: VecDeque<String> = VecDeque::new();
     let mut rotate: Option<Instant> = None;
@@ -516,6 +536,9 @@ fn serve(mut session: Session<'_>, store: &store::Store, signal: &SignalStore, s
                 }
                 continue;
             }
+            if file_command(signal, screen, files, &line) {
+                continue;
+            }
             let output = command(signal, device, screen, outbox, &line);
             deliver(&mut session, screen, output)?;
         }
@@ -539,8 +562,10 @@ fn serve(mut session: Session<'_>, store: &store::Store, signal: &SignalStore, s
         followed(&mut session, screen, output)?;
         let output = calls.step();
         ring(Some(&mut session), screen, output)?;
-        session.others = [history.descriptor().or(settings.descriptor()).unwrap_or(-1), calls.descriptor().unwrap_or(-1)];
-        let deadline = [rotate, backlog.deadline(), outbox.deadline(), history.deadline(), calls.deadline(), settings.deadline(), older.deadline(), numbers.deadline()].into_iter().flatten().min();
+        let output = files.step();
+        deliver(&mut session, screen, output)?;
+        session.others = [history.descriptor().or(settings.descriptor()).unwrap_or(-1), calls.descriptor().unwrap_or(-1), files.descriptor().unwrap_or(-1)];
+        let deadline = [rotate, backlog.deadline(), outbox.deadline(), history.deadline(), calls.deadline(), settings.deadline(), older.deadline(), numbers.deadline(), files.deadline()].into_iter().flatten().min();
         let Some(data) = session.next_node(deadline)? else {
             if rotate.is_none_or(|at| Instant::now() < at) {
                 continue;
@@ -562,6 +587,8 @@ fn serve(mut session: Session<'_>, store: &store::Store, signal: &SignalStore, s
         backlog.handle(&node, Instant::now());
         if matches!(node.tag.as_ref(), "iq" | "ack" | "receipt" | "notification") {
             let output = outbox.handle(signal, device, &node)?;
+            deliver(&mut session, screen, output)?;
+            let output = files.handle(signal, device, outbox, &node)?;
             deliver(&mut session, screen, output)?;
         }
         match node.tag.as_ref() {
@@ -701,6 +728,7 @@ fn run() -> Result<(), Failure> {
     let mut settings = appstate::AppState::new(directory.clone(), net::open_media);
     let mut older = older::Older::default();
     let mut numbers = number::Numbers::default();
+    let mut files = files::Files::new(net::open_media);
     if device.pn.is_some() {
         screen.load()?;
         if !device.push_name.is_empty() {
@@ -724,13 +752,14 @@ fn run() -> Result<(), Failure> {
                 versioned = true;
             }
             let session = Session::open(&device, &mut input)?;
-            serve(session, &store, &signal, &mut screen, &mut outbox, &mut device, &mut pace, &mut history, &mut calls, &mut settings, &mut older, &mut numbers)
+            serve(session, &store, &signal, &mut screen, &mut outbox, &mut device, &mut pace, &mut history, &mut calls, &mut settings, &mut older, &mut numbers, &mut files)
         })();
         outbox.disconnected();
         history.disconnected();
         settings.disconnected();
         older.disconnected();
         numbers.disconnected();
+        files.disconnected();
         while let Some(found) = numbers.expired() {
             let output = landed(&signal, &device, &mut screen, &mut calls, found);
             ring(None, &mut screen, output)?;
@@ -780,7 +809,7 @@ fn run() -> Result<(), Failure> {
                             }
                         }
                         None => {
-                            if past(&signal, &device, &screen, &mut older, line).is_none() {
+                            if !file_command(&signal, &screen, &mut files, line) && past(&signal, &device, &screen, &mut older, line).is_none() {
                                 command(&signal, &device, &mut screen, &mut outbox, line);
                             }
                         }

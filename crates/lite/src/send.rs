@@ -1253,6 +1253,17 @@ impl Outbox {
         self.queue(signal, device, chat, &message, Some((text, "")))
     }
 
+    pub fn attach(
+        &mut self,
+        signal: &SignalStore,
+        device: &Device,
+        chat: &Jid,
+        message: &wa::Message,
+    ) -> Result<(String, Output)> {
+        let shown = receive::text_of(message).unwrap_or_default();
+        self.queue(signal, device, chat, message, Some((&shown, "")))
+    }
+
     fn queue(
         &mut self,
         signal: &SignalStore,

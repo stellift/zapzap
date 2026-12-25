@@ -878,7 +878,7 @@ pub(crate) fn private_file(path: &std::path::Path) -> io::Result<File> {
         .open(path)
 }
 
-fn readable(descriptor: i32) -> bool {
+pub(crate) fn readable(descriptor: i32) -> bool {
     let mut wait = PollDescriptor {
         descriptor,
         events: READABLE,
@@ -973,7 +973,7 @@ impl Fetch {
     fn keep(&mut self, part: &[u8]) -> io::Result<bool> {
         self.received += part.len() as u64;
         if self.received > self.remaining.unwrap_or(MAX_DOWNLOAD).min(MAX_DOWNLOAD) {
-            return Err(broken("the history is larger than announced"));
+            return Err(broken("the file is larger than announced"));
         }
         self.file.write_all(part)?;
         Ok(self.remaining == Some(self.received))
@@ -986,7 +986,7 @@ fn body_size(head: &str) -> io::Result<Option<u64>> {
     match status {
         Some("200") => {}
         Some("401" | "403" | "404" | "410") => return Err(io::ErrorKind::NotFound.into()),
-        _ => return Err(broken("the server refused the history")),
+        _ => return Err(broken("the server refused the file")),
     }
     let mut size = None;
     for (name, value) in lines.filter_map(|line| line.split_once(':')) {
@@ -994,7 +994,7 @@ fn body_size(head: &str) -> io::Result<Option<u64>> {
         if name.eq_ignore_ascii_case("content-length") {
             size = Some(value.parse().map_err(|_| broken("strange answer size"))?);
         } else if name.eq_ignore_ascii_case("transfer-encoding") {
-            return Err(broken("the history came in pieces"));
+            return Err(broken("the file came in pieces"));
         }
     }
     Ok(size)
