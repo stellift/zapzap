@@ -13,6 +13,16 @@ pub use win32::Window;
 #[cfg(not(windows))]
 pub use x11::Window;
 
+#[cfg(not(windows))]
+pub unsafe fn wants_dark_theme(envp: *const *const u8) -> bool {
+    sys::env(envp, b"ZAPZAP_THEME") == Some(b"dark")
+}
+
+#[cfg(windows)]
+pub unsafe fn wants_dark_theme(_envp: *const *const u8) -> bool {
+    sys::dark_theme_variable()
+}
+
 #[cfg_attr(windows, allow(dead_code))]
 pub enum Key {
     Char(char),

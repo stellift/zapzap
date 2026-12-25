@@ -160,7 +160,7 @@ impl Window {
         let mut body = Buf::<64>::new();
         let (at_x, at_y) = sys::env(envp, b"ZAPZAP_POSITION").and_then(parse_position).unwrap_or((0, 0));
         body.u32(window.id).u32(setup.root).u16(at_x as u16).u16(at_y as u16).u16(width as u16).u16(height as u16);
-        body.u16(0).u16(1).u32(0).u32(CW_BACK_PIXEL | CW_EVENT_MASK).u32(0x0c1317);
+        body.u16(0).u16(1).u32(0).u32(CW_BACK_PIXEL | CW_EVENT_MASK).u32(crate::view::theme().bg_app);
         body.u32(MASK_KEY_PRESS | MASK_BUTTON_PRESS | MASK_POINTER_MOTION | MASK_EXPOSURE | MASK_STRUCTURE_NOTIFY | MASK_FOCUS_CHANGE);
         window.request(OP_CREATE_WINDOW, 0, body.as_slice());
 

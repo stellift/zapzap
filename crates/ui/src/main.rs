@@ -4,6 +4,7 @@
 mod canvas;
 mod chat;
 mod font;
+#[allow(dead_code)]
 mod icon_ids;
 mod icons;
 mod pack;
@@ -369,6 +370,9 @@ fn draw(c: &mut Canvas, screen: &Screen, notice: &Notice, chat: &Chat) {
 
 unsafe fn run(envp: *const *const u8) -> ! {
     let (mut width, mut height) = (1100u32, 700u32);
+    if platform::wants_dark_theme(envp) {
+        view::use_dark_theme();
+    }
     let mut window = Window::new(envp, b"ZapZap", width, height);
     let chat = &mut *core::ptr::addr_of_mut!(CHAT);
     chat.start(width as i32, height as i32);

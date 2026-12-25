@@ -1,3 +1,4 @@
+use core::sync::atomic::{AtomicBool, Ordering};
 use zapzap_qr::Qr;
 
 use crate::canvas::Canvas;
@@ -10,36 +11,150 @@ use crate::font::{self, BOLD, MEDIUM};
 use crate::icon_ids::Icon;
 use crate::icons;
 
-const BG_APP: u32 = 0x161717;
-const BG_SIDEBAR: u32 = 0x161717;
-const BG_PANEL: u32 = 0x1d1f1f;
-const BG_CHAT: u32 = 0x161717;
-const BG_SELECTED: u32 = 0x2d2e2e;
-const BG_CHIP: u32 = 0x182229;
-const RAIL_ACTIVE: u32 = 0x343535;
-const INPUT_PILL: u32 = 0x242626;
-const CHIP_ACTIVE: u32 = 0x103529;
-const CHIP_ACTIVE_TEXT: u32 = 0xd9fdd3;
-const CHIP_BORDER: u32 = 0x2d2e2e;
-const BUBBLE_IN: u32 = 0x242626;
-const BUBBLE_OUT: u32 = 0x144d37;
-const TEXT_PRIMARY: u32 = 0xfafafa;
-const TEXT_SECONDARY: u32 = 0xa2a3a3;
-const TEXT_OUT_META: u32 = 0xa1b8af;
-const DIVIDER: u32 = 0x2d2e2e;
-const ACCENT: u32 = 0x21c063;
-const ON_ACCENT: u32 = 0x0b0c0c;
-const READ_TICK: u32 = 0x53bdeb;
-const SCROLLBAR: u32 = 0x4a4b4b;
-const PANEL_SUBTLE: u32 = 0xa5a6a6;
-const PANEL_ICON: u32 = 0x4a4c4c;
-const MISSED: u32 = 0xfb5061;
-const STORY_SEEN: u32 = 0x424445;
-const VERIFIED: u32 = 0x007bfc;
-const META_PURPLE: u32 = 0x9b5cf6;
-const FOLLOW_BG: u32 = 0x103529;
-const BANNER_BG: u32 = 0x4a2a2e;
-const BANNER_TEXT: u32 = 0xf5c2c7;
+pub struct Theme {
+    pub bg_app: u32,
+    pub bg_sidebar: u32,
+    pub bg_panel: u32,
+    pub bg_chat: u32,
+    pub bg_selected: u32,
+    pub bg_chip: u32,
+    pub rail_active: u32,
+    pub input_pill: u32,
+    pub chip_active: u32,
+    pub chip_active_text: u32,
+    pub chip_border: u32,
+    pub bubble_in: u32,
+    pub bubble_out: u32,
+    pub text_primary: u32,
+    pub text_secondary: u32,
+    pub text_out_meta: u32,
+    pub divider: u32,
+    pub accent: u32,
+    pub on_accent: u32,
+    pub read_tick: u32,
+    pub scrollbar: u32,
+    pub panel_subtle: u32,
+    pub panel_icon: u32,
+    pub missed: u32,
+    pub story_seen: u32,
+    pub verified: u32,
+    pub follow_bg: u32,
+    pub banner_bg: u32,
+    pub banner_text: u32,
+    pub selection: u32,
+    pub find_match: u32,
+    pub find_current: u32,
+    pub quote_bg_mine: u32,
+    pub quote_bg_other: u32,
+    pub quote_bar: u32,
+    pub button_mine: u32,
+    pub button_other: u32,
+    pub media_bg: u32,
+    pub media_shade: u32,
+    pub contact_tints: [(u32, u32); 4],
+}
+
+static LIGHT: Theme = Theme {
+    bg_app: 0xf7f7f7,
+    bg_sidebar: 0xffffff,
+    bg_panel: 0xf0f2f2,
+    bg_chat: 0xeef1f0,
+    bg_selected: 0xe6e9e9,
+    bg_chip: 0xffffff,
+    rail_active: 0xdfe3e3,
+    input_pill: 0xffffff,
+    chip_active: 0xd3f2e1,
+    chip_active_text: 0x0d5c46,
+    chip_border: 0xdadede,
+    bubble_in: 0xffffff,
+    bubble_out: 0xd5f0e3,
+    text_primary: 0x111516,
+    text_secondary: 0x5c6668,
+    text_out_meta: 0x557267,
+    divider: 0xdde1e1,
+    accent: 0x128c5e,
+    on_accent: 0xffffff,
+    read_tick: 0x1583c4,
+    scrollbar: 0xbcc2c2,
+    panel_subtle: 0x6b7476,
+    panel_icon: 0xa9b1b2,
+    missed: 0xd92c3f,
+    story_seen: 0xc3c9ca,
+    verified: 0x0071e3,
+    follow_bg: 0xd3f2e1,
+    banner_bg: 0xfde3e5,
+    banner_text: 0x8a1f2b,
+    selection: 0xb6e2ce,
+    find_match: 0xffe9a3,
+    find_current: 0xffcc33,
+    quote_bg_mine: 0xc4e5d6,
+    quote_bg_other: 0xf0f2f2,
+    quote_bar: 0x6d4fd6,
+    button_mine: 0xb6ddca,
+    button_other: 0xdfe3e3,
+    media_bg: 0xe3e7e7,
+    media_shade: 0xffffff,
+    contact_tints: [(0xd6ecf8, 0x1579a8), (0xd3f2e1, 0x117a52), (0xfbeccb, 0x8a6414), (0xdbe8fb, 0x1d62b5)],
+};
+
+static DARK: Theme = Theme {
+    bg_app: 0x161717,
+    bg_sidebar: 0x161717,
+    bg_panel: 0x1d1f1f,
+    bg_chat: 0x161717,
+    bg_selected: 0x2d2e2e,
+    bg_chip: 0x182229,
+    rail_active: 0x343535,
+    input_pill: 0x242626,
+    chip_active: 0x103529,
+    chip_active_text: 0xd9fdd3,
+    chip_border: 0x2d2e2e,
+    bubble_in: 0x242626,
+    bubble_out: 0x144d37,
+    text_primary: 0xfafafa,
+    text_secondary: 0xa2a3a3,
+    text_out_meta: 0xa1b8af,
+    divider: 0x2d2e2e,
+    accent: 0x21c063,
+    on_accent: 0x0b0c0c,
+    read_tick: 0x53bdeb,
+    scrollbar: 0x4a4b4b,
+    panel_subtle: 0xa5a6a6,
+    panel_icon: 0x4a4c4c,
+    missed: 0xfb5061,
+    story_seen: 0x424445,
+    verified: 0x007bfc,
+    follow_bg: 0x103529,
+    banner_bg: 0x4a2a2e,
+    banner_text: 0xf5c2c7,
+    selection: 0x245c3c,
+    find_match: 0x6b5a1e,
+    find_current: 0xb08d1a,
+    quote_bg_mine: 0x0f3a2b,
+    quote_bg_other: 0x1b1d1d,
+    quote_bar: 0xa48ff5,
+    button_mine: 0x1f6a4a,
+    button_other: 0x3b3f3f,
+    media_bg: 0x232626,
+    media_shade: 0x161717,
+    contact_tints: [(0x092c3d, 0x53bdeb), (0x0e3a2a, 0x21c063), (0x362c1f, 0xffd279), (0x092642, 0x53a6fd)],
+};
+
+static USE_DARK: AtomicBool = AtomicBool::new(false);
+
+pub fn use_dark_theme() {
+    USE_DARK.store(true, Ordering::Relaxed);
+}
+
+pub fn theme() -> &'static Theme {
+    if USE_DARK.load(Ordering::Relaxed) {
+        &DARK
+    } else {
+        &LIGHT
+    }
+}
+
+const AVATAR_INITIAL: u32 = 0xfafafa;
 const AVATAR_COLORS: [u32; 8] = [0x2e7d6b, 0x7b5ea7, 0xc2683c, 0x3c7fc2, 0xb5485a, 0x8a8f3a, 0x2f8f9d, 0x9a6b3a];
 
 const NAME: u16 = 16;
@@ -69,15 +184,15 @@ const QR_DARK: u32 = 0x000000;
 const QR_LIGHT: u32 = 0xffffff;
 
 pub fn notice(c: &mut Canvas, text: &str) {
-    c.fill_rect(0, 0, c.w, c.h, BG_APP);
-    centered(c, c.w / 2, c.h / 2, NOTICE, TEXT_SECONDARY, text);
+    c.fill_rect(0, 0, c.w, c.h, theme().bg_app);
+    centered(c, c.w / 2, c.h / 2, NOTICE, theme().text_secondary, text);
 }
 
 pub fn login(c: &mut Canvas, qr: &Qr) {
     let side = (zapzap_qr::SIZE as i32 + 2 * QR_QUIET_MODULES) * QR_MODULE_PX;
     let left = (c.w - side) / 2;
     let top = (c.h - side) / 2;
-    c.fill_rect(0, 0, c.w, c.h, BG_APP);
+    c.fill_rect(0, 0, c.w, c.h, theme().bg_app);
     c.fill_round_rect(left, top, side, side, 12, QR_LIGHT);
 
     let (origin_x, origin_y) = (left + QR_QUIET_MODULES * QR_MODULE_PX, top + QR_QUIET_MODULES * QR_MODULE_PX);
@@ -92,13 +207,13 @@ pub fn login(c: &mut Canvas, qr: &Qr) {
         }
     }
 
-    centered(c, c.w / 2, top - 28, TITLE, TEXT_PRIMARY, "Conecte o ZapZap ao WhatsApp");
-    centered(c, c.w / 2, top + side + 32, PREVIEW, TEXT_SECONDARY, "Abra o WhatsApp > Aparelhos conectados > Conectar um aparelho");
+    centered(c, c.w / 2, top - 28, TITLE, theme().text_primary, "Conecte o ZapZap ao WhatsApp");
+    centered(c, c.w / 2, top + side + 32, PREVIEW, theme().text_secondary, "Abra o WhatsApp > Aparelhos conectados > Conectar um aparelho");
 }
 
 pub fn chat_screen(c: &mut Canvas, chat: &Chat) {
     let side = sidebar_width(c.w);
-    c.fill_rect(0, 0, c.w, c.h, BG_PANEL);
+    c.fill_rect(0, 0, c.w, c.h, theme().bg_panel);
     match chat.tab {
         Tab::Chats => {
             if chat.open {
@@ -195,15 +310,15 @@ fn header_menu(c: &mut Canvas, side: i32, tab: Tab) {
     let dividers = entries.iter().filter(|entry| entry.2).count() as i32;
     let height = 10 + entries.len() as i32 * 36 + dividers * 9;
     let (x, top) = (side - 107, 56);
-    c.fill_round_rect(x, top, width, height, 16, CHIP_BORDER);
-    c.fill_round_rect(x + 1, top + 1, width - 2, height - 2, 15, BG_SIDEBAR);
+    c.fill_round_rect(x, top, width, height, 16, theme().chip_border);
+    c.fill_round_rect(x + 1, top + 1, width - 2, height - 2, 15, theme().bg_sidebar);
     let mut y = top + 5;
     for &(icon, label, divider) in entries {
-        icons::draw(c, x + 16, y + 9, icon, TEXT_PRIMARY);
-        font::draw(c, x + 45, y + 23, PREVIEW, TEXT_PRIMARY, label);
+        icons::draw(c, x + 16, y + 9, icon, theme().text_primary);
+        font::draw(c, x + 45, y + 23, PREVIEW, theme().text_primary, label);
         y += 36;
         if divider {
-            c.fill_rect(x + 13, y + 4, width - 26, 1, CHIP_BORDER);
+            c.fill_rect(x + 13, y + 4, width - 26, 1, theme().chip_border);
             y += 9;
         }
     }
@@ -219,10 +334,10 @@ fn conversation_menu(c: &mut Canvas, chat: &Chat) {
     let labels = conversation_menu_labels(chat);
     let (w, h) = (CONVERSATION_MENU_W, 10 + labels.len() as i32 * 36);
     let (x, top) = (c.w - w - 12, 56);
-    c.fill_round_rect(x, top, w, h, 16, CHIP_BORDER);
-    c.fill_round_rect(x + 1, top + 1, w - 2, h - 2, 15, BG_SIDEBAR);
+    c.fill_round_rect(x, top, w, h, 16, theme().chip_border);
+    c.fill_round_rect(x + 1, top + 1, w - 2, h - 2, 15, theme().bg_sidebar);
     for (slot, label) in labels.into_iter().enumerate() {
-        font::draw(c, x + 24, top + 5 + slot as i32 * 36 + 23, PREVIEW, TEXT_PRIMARY, label);
+        font::draw(c, x + 24, top + 5 + slot as i32 * 36 + 23, PREVIEW, theme().text_primary, label);
     }
 }
 
@@ -246,45 +361,45 @@ pub fn over_info(chat: &Chat, x: i32, window_w: i32) -> bool {
 fn info_panel(c: &mut Canvas, chat: &Chat) {
     let x0 = c.w - INFO_W;
     let info = chat.conversation(chat.selected);
-    c.fill_rect(x0, 0, INFO_W, c.h, BG_SIDEBAR);
-    c.fill_rect(x0, 0, 1, c.h, DIVIDER);
-    cross(c, x0 + 32, HEADER_H / 2, TEXT_PRIMARY);
-    font::draw(c, x0 + 60, 37, NAME, TEXT_PRIMARY, "Dados do contato");
-    c.fill_rect(x0 + 1, HEADER_H, INFO_W - 1, 1, DIVIDER);
+    c.fill_rect(x0, 0, INFO_W, c.h, theme().bg_sidebar);
+    c.fill_rect(x0, 0, 1, c.h, theme().divider);
+    cross(c, x0 + 32, HEADER_H / 2, theme().text_primary);
+    font::draw(c, x0 + 60, 37, NAME, theme().text_primary, "Dados do contato");
+    c.fill_rect(x0 + 1, HEADER_H, INFO_W - 1, 1, theme().divider);
     let center = x0 + INFO_W / 2;
     c.fill_circle(center, 164, 80, AVATAR_COLORS[chat.selected % AVATAR_COLORS.len()]);
     let mut utf8 = [0u8; 4];
     let initial = info.name().chars().next().unwrap_or('?').encode_utf8(&mut utf8);
-    centered(c, center, 164 + 10, SCREEN_TITLE, TEXT_PRIMARY, initial);
+    centered(c, center, 164 + 10, SCREEN_TITLE, theme().text_primary, initial);
     if font::measure(info.name(), SCREEN_TITLE) <= INFO_W - 48 {
-        centered(c, center, 290, SCREEN_TITLE, TEXT_PRIMARY, info.name());
+        centered(c, center, 290, SCREEN_TITLE, theme().text_primary, info.name());
     } else {
-        fitted(c, x0 + 24, 290, SCREEN_TITLE, TEXT_PRIMARY, info.name(), INFO_W - 48);
+        fitted(c, x0 + 24, 290, SCREEN_TITLE, theme().text_primary, info.name(), INFO_W - 48);
     }
-    centered(c, center, 318, PREVIEW, TEXT_SECONDARY, info.status());
-    c.fill_rect(x0 + 1, INFO_ROWS_TOP - 8, INFO_W - 1, 1, DIVIDER);
+    centered(c, center, 318, PREVIEW, theme().text_secondary, info.status());
+    c.fill_rect(x0 + 1, INFO_ROWS_TOP - 8, INFO_W - 1, 1, theme().divider);
     let right = c.w - 24;
     for row in 0..4 {
         let y = INFO_ROWS_TOP + row * INFO_ROW_H;
         let baseline = y + 33;
         match row {
             0 => {
-                font::draw(c, x0 + 24, baseline, NAME, TEXT_PRIMARY, "Mensagens favoritas");
+                font::draw(c, x0 + 24, baseline, NAME, theme().text_primary, "Mensagens favoritas");
                 let mut digits = [0u8; 3];
                 let text = number_text(chat.starred_count(), &mut digits);
-                font::draw(c, right - font::measure(text, PREVIEW), baseline, PREVIEW, TEXT_SECONDARY, text);
+                font::draw(c, right - font::measure(text, PREVIEW), baseline, PREVIEW, theme().text_secondary, text);
             }
             1 => {
-                font::draw(c, x0 + 24, baseline, NAME, TEXT_PRIMARY, "Silenciar notificações");
+                font::draw(c, x0 + 24, baseline, NAME, theme().text_primary, "Silenciar notificações");
                 let on = info.silenced;
-                c.fill_round_rect(right - 36, y + 18, 36, 20, 10, if on { ACCENT } else { RAIL_ACTIVE });
-                c.fill_circle(right - if on { 10 } else { 26 }, y + 28, 7, if on { ON_ACCENT } else { TEXT_SECONDARY });
+                c.fill_round_rect(right - 36, y + 18, 36, 20, 10, if on { theme().accent } else { theme().rail_active });
+                c.fill_circle(right - if on { 10 } else { 26 }, y + 28, 7, if on { theme().on_accent } else { theme().text_secondary });
             }
             2 => {
-                c.fill_rect(x0 + 1, y - 8 + 4, INFO_W - 1, 1, DIVIDER);
-                font::draw(c, x0 + 24, baseline + 8, NAME, MISSED, "Limpar conversa");
+                c.fill_rect(x0 + 1, y - 8 + 4, INFO_W - 1, 1, theme().divider);
+                font::draw(c, x0 + 24, baseline + 8, NAME, theme().missed, "Limpar conversa");
             }
-            _ => font::draw(c, x0 + 24, baseline + 8, NAME, MISSED, "Apagar conversa"),
+            _ => font::draw(c, x0 + 24, baseline + 8, NAME, theme().missed, "Apagar conversa"),
         }
     }
 }
@@ -314,9 +429,6 @@ fn fitted(c: &mut Canvas, x: i32, baseline: i32, style: u16, color: u32, text: &
     font::draw(c, x + font::measure(&text[..end], style), baseline, style, color, "…");
 }
 
-const SELECTION: u32 = 0x245c3c;
-const FIND_MATCH: u32 = 0x6b5a1e;
-const FIND_CURRENT: u32 = 0xb08d1a;
 
 fn visible_range(text: &str, caret: usize, style: u16, max_width: i32) -> (usize, usize) {
     let mut start = 0;
@@ -331,7 +443,7 @@ fn visible_range(text: &str, caret: usize, style: u16, max_width: i32) -> (usize
 }
 
 fn draw_caret(c: &mut Canvas, x: i32, extent: (i32, i32)) {
-    c.fill_rect(x, extent.0, 1, extent.1, TEXT_PRIMARY);
+    c.fill_rect(x, extent.0, 1, extent.1, theme().text_primary);
 }
 
 fn edit_text(c: &mut Canvas, text_x: i32, baseline: i32, style: u16, text: &str, caret: (usize, (usize, usize)), max_width: i32, extent: (i32, i32), show_caret: bool) {
@@ -340,9 +452,9 @@ fn edit_text(c: &mut Canvas, text_x: i32, baseline: i32, style: u16, text: &str,
     let x_at = |at: usize| text_x + font::measure(&text[start..at.clamp(start, end)], style);
     if from != to {
         let (x0, x1) = (x_at(from), x_at(to));
-        c.fill_rect(x0, extent.0, x1 - x0, extent.1, SELECTION);
+        c.fill_rect(x0, extent.0, x1 - x0, extent.1, theme().selection);
     }
-    font::draw(c, text_x, baseline, style, TEXT_PRIMARY, &text[start..end]);
+    font::draw(c, text_x, baseline, style, theme().text_primary, &text[start..end]);
     if show_caret {
         draw_caret(c, x_at(cursor) + 1, extent);
     }
@@ -376,7 +488,7 @@ fn avatar(c: &mut Canvas, cx: i32, cy: i32, radius: i32, color: u32, name: &str)
     let mut utf8 = [0u8; 4];
     let initial = name.chars().next().unwrap_or('?').encode_utf8(&mut utf8);
     let (style, drop) = if radius >= 24 { (INITIAL_BIG, 7) } else { (INITIAL_SMALL, 6) };
-    centered(c, cx, cy + drop, style, TEXT_PRIMARY, initial);
+    centered(c, cx, cy + drop, style, AVATAR_INITIAL, initial);
 }
 
 fn scrollbar(c: &mut Canvas, x: i32, top: i32, height: i32, offset: i32, max_offset: i32, content: i32) {
@@ -384,7 +496,7 @@ fn scrollbar(c: &mut Canvas, x: i32, top: i32, height: i32, offset: i32, max_off
         return;
     }
     let thumb = (height * height / content).clamp(32, height);
-    c.fill_round_rect(x, top + (height - thumb) * offset / max_offset, 4, thumb, 2, SCROLLBAR);
+    c.fill_round_rect(x, top + (height - thumb) * offset / max_offset, 4, thumb, 2, theme().scrollbar);
 }
 
 fn icon_smiley(c: &mut Canvas, cx: i32, cy: i32, color: u32, background: u32) {
@@ -407,9 +519,9 @@ fn icon_mic(c: &mut Canvas, cx: i32, cy: i32, color: u32) {
 }
 
 fn icon_send(c: &mut Canvas, cx: i32, cy: i32) {
-    c.fill_circle(cx, cy, SEND_RADIUS, ACCENT);
+    c.fill_circle(cx, cy, SEND_RADIUS, theme().accent);
     for dy in -7..=7i32 {
-        c.fill_rect(cx - 6, cy + dy, 14 * (7 - dy.abs()) / 7 + 1, 1, TEXT_PRIMARY);
+        c.fill_rect(cx - 6, cy + dy, 14 * (7 - dy.abs()) / 7 + 1, 1, theme().text_primary);
     }
 }
 
@@ -462,14 +574,14 @@ fn chips(c: &mut Canvas, chat: &Chat) {
     let unread = chat.unread_total();
     for (index, (x, y, w, h)) in chip_rects(unread).into_iter().enumerate() {
         let active = chat.unread_only == (index == 1);
-        c.fill_round_rect(x, y, w, h, h / 2, CHIP_BORDER);
-        c.fill_round_rect(x + 1, y + 1, w - 2, h - 2, h / 2 - 1, if active { CHIP_ACTIVE } else { BG_SIDEBAR });
-        let color = if active { CHIP_ACTIVE_TEXT } else { TEXT_SECONDARY };
+        c.fill_round_rect(x, y, w, h, h / 2, theme().chip_border);
+        c.fill_round_rect(x + 1, y + 1, w - 2, h - 2, h / 2 - 1, if active { theme().chip_active } else { theme().bg_sidebar });
+        let color = if active { theme().chip_active_text } else { theme().text_secondary };
         let label = if index == 0 { "Tudo" } else { "Não lidas" };
         font::draw(c, x + CHIP_PAD, y + 21, CHIP, color, label);
         if index == 1 && unread > 0 {
             let mut digits = [0u8; 3];
-            font::draw(c, x + CHIP_PAD + font::measure(label, CHIP) + 6, y + 21, META, TEXT_SECONDARY, number_text(unread, &mut digits));
+            font::draw(c, x + CHIP_PAD + font::measure(label, CHIP) + 6, y + 21, META, theme().text_secondary, number_text(unread, &mut digits));
         }
     }
 }
@@ -477,19 +589,19 @@ fn chips(c: &mut Canvas, chat: &Chat) {
 fn search_field(c: &mut Canvas, side: i32, chat: &Chat, placeholder: &str, icon: bool) {
     let (x, y, box_w, box_h) = search_box(side);
     let focused = chat.focus == Focus::Search;
-    let pill = BG_SELECTED;
+    let pill = theme().bg_selected;
     if focused {
-        c.fill_round_rect(x - 2, y - 2, box_w + 4, box_h + 4, box_h / 2 + 2, ACCENT);
+        c.fill_round_rect(x - 2, y - 2, box_w + 4, box_h + 4, box_h / 2 + 2, theme().accent);
     }
     c.fill_round_rect(x, y, box_w, box_h, box_h / 2, pill);
     if icon {
-        icons::draw_centered(c, x + 26, y + box_h / 2, Icon::SearchSmall, TEXT_SECONDARY);
+        icons::draw_centered(c, x + 26, y + box_h / 2, Icon::SearchSmall, theme().text_secondary);
     }
     let text_x = if icon { x + 48 } else { x + 14 };
     let baseline = y + box_h / 2 + 5;
     let query = chat.search.text();
     if query.is_empty() {
-        fitted(c, text_x, baseline, PREVIEW, TEXT_SECONDARY, placeholder, box_w - 72);
+        fitted(c, text_x, baseline, PREVIEW, theme().text_secondary, placeholder, box_w - 72);
         if focused && chat.caret_on && chat.window_focused {
             draw_caret(c, text_x, (baseline - 13, 17));
         }
@@ -499,7 +611,7 @@ fn search_field(c: &mut Canvas, side: i32, chat: &Chat, placeholder: &str, icon:
 }
 
 fn sidebar(c: &mut Canvas, side: i32, chat: &Chat) {
-    c.fill_rect(RAIL_W, 0, side - RAIL_W, c.h, BG_SIDEBAR);
+    c.fill_rect(RAIL_W, 0, side - RAIL_W, c.h, theme().bg_sidebar);
     for (row, &index) in chat.visible[..chat.visible_len].iter().enumerate() {
         let y = LIST_TOP + row as i32 * ROW_H - chat.list_scroll;
         if y >= c.y0 + c.rows {
@@ -517,42 +629,42 @@ fn sidebar(c: &mut Canvas, side: i32, chat: &Chat) {
         } else {
             "Nenhuma conversa ainda"
         };
-        centered(c, (RAIL_W + side) / 2, LIST_TOP + 60, PREVIEW, TEXT_SECONDARY, text);
+        centered(c, (RAIL_W + side) / 2, LIST_TOP + 60, PREVIEW, theme().text_secondary, text);
     }
 
-    c.fill_rect(RAIL_W, 0, side - RAIL_W, LIST_TOP, BG_SIDEBAR);
-    font::draw(c, RAIL_W + 20, 41, LIST_TITLE, TEXT_PRIMARY, "ZapZap");
+    c.fill_rect(RAIL_W, 0, side - RAIL_W, LIST_TOP, theme().bg_sidebar);
+    font::draw(c, RAIL_W + 20, 41, LIST_TITLE, theme().text_primary, "ZapZap");
     if chat.menu_open {
-        c.fill_circle(side - 87, HEADER_H / 2, 20, BG_SELECTED);
+        c.fill_circle(side - 87, HEADER_H / 2, 20, theme().bg_selected);
     }
-    icons::draw_centered(c, side - 87, HEADER_H / 2, Icon::Menu, TEXT_PRIMARY);
-    c.fill_circle(side - 39, HEADER_H / 2, 20, ACCENT);
-    icons::draw_centered(c, side - 39, HEADER_H / 2, Icon::NewChat, ON_ACCENT);
+    icons::draw_centered(c, side - 87, HEADER_H / 2, Icon::Menu, theme().text_primary);
+    c.fill_circle(side - 39, HEADER_H / 2, 20, theme().accent);
+    icons::draw_centered(c, side - 39, HEADER_H / 2, Icon::NewChat, theme().on_accent);
 
     search_field(c, side, chat, "Pesquisar ou começar uma nova conversa", true);
     chips(c, chat);
     scrollbar(c, side - 7, LIST_TOP, c.h - LIST_TOP, chat.list_scroll, chat.max_list_scroll(), chat.visible_len as i32 * ROW_H);
-    c.fill_rect(side - 1, 0, 1, c.h, DIVIDER);
+    c.fill_rect(side - 1, 0, 1, c.h, theme().divider);
 }
 
 const RAIL_TABS: [(Tab, i32); 4] = [(Tab::Chats, 30), (Tab::Calls, 74), (Tab::Status, 122), (Tab::Channels, 166)];
 
 fn rail(c: &mut Canvas, chat: &Chat) {
-    c.fill_rect(0, 0, RAIL_W, c.h, BG_PANEL);
+    c.fill_rect(0, 0, RAIL_W, c.h, theme().bg_panel);
     for (tab, cy) in RAIL_TABS {
         let active = chat.tab == tab;
         if active {
-            c.fill_circle(32, cy, 20, RAIL_ACTIVE);
+            c.fill_circle(32, cy, 20, theme().rail_active);
         }
         let (icon, color) = match (tab, active) {
-            (Tab::Chats, true) => (Icon::Chats, TEXT_PRIMARY),
-            (Tab::Chats, false) => (Icon::ChatsOutline, TEXT_SECONDARY),
-            (Tab::Calls, true) => (Icon::CallsFilled, TEXT_PRIMARY),
-            (Tab::Calls, false) => (Icon::Calls, TEXT_SECONDARY),
-            (Tab::Status, true) => (Icon::StatusFilled, TEXT_PRIMARY),
-            (Tab::Status, false) => (Icon::Status, TEXT_SECONDARY),
-            (Tab::Channels, true) => (Icon::ChannelsFilled, TEXT_PRIMARY),
-            (Tab::Channels, false) => (Icon::Channels, TEXT_SECONDARY),
+            (Tab::Chats, true) => (Icon::Chats, theme().text_primary),
+            (Tab::Chats, false) => (Icon::ChatsOutline, theme().text_secondary),
+            (Tab::Calls, true) => (Icon::CallsFilled, theme().text_primary),
+            (Tab::Calls, false) => (Icon::Calls, theme().text_secondary),
+            (Tab::Status, true) => (Icon::StatusFilled, theme().text_primary),
+            (Tab::Status, false) => (Icon::Status, theme().text_secondary),
+            (Tab::Channels, true) => (Icon::ChannelsFilled, theme().text_primary),
+            (Tab::Channels, false) => (Icon::Channels, theme().text_secondary),
             (Tab::Settings, _) => continue,
         };
         icons::draw_centered(c, 32, cy, icon, color);
@@ -562,25 +674,23 @@ fn rail(c: &mut Canvas, chat: &Chat) {
         let mut digits = [0u8; 3];
         let text = number_text(unread.min(99), &mut digits);
         let w = (font::measure(text, TINY_MEDIUM) + 6).max(20);
-        c.fill_round_rect(34, 4, w + 4, 24, 12, BG_PANEL);
-        c.fill_round_rect(36, 6, w, 20, 10, ACCENT);
-        centered(c, 36 + w / 2, 20, TINY_MEDIUM, ON_ACCENT, text);
+        c.fill_round_rect(34, 4, w + 4, 24, 12, theme().bg_panel);
+        c.fill_round_rect(36, 6, w, 20, 10, theme().accent);
+        centered(c, 36 + w / 2, 20, TINY_MEDIUM, theme().on_accent, text);
     }
     for (unseen, cy) in [(chat.has_unseen_status(), 122), (chat.has_unread_channel(), 166)] {
         if unseen && chat.tab != Tab::Status && chat.tab != Tab::Channels {
-            c.fill_circle(46, cy - 13, 6, BG_PANEL);
-            c.fill_circle(46, cy - 13, 4, ACCENT);
+            c.fill_circle(46, cy - 13, 6, theme().bg_panel);
+            c.fill_circle(46, cy - 13, 4, theme().accent);
         }
     }
-    icons::draw_centered(c, 32, 210, Icon::Communities, TEXT_SECONDARY);
-    icons::draw_centered(c, 32, 276, Icon::Meta, META_PURPLE);
-    icons::draw_centered(c, 32, c.h - 74, Icon::Media, TEXT_SECONDARY);
-    c.fill_rect(20, 243, 24, 1, DIVIDER);
+    icons::draw_centered(c, 32, 210, Icon::Communities, theme().text_secondary);
+    icons::draw_centered(c, 32, c.h - 74, Icon::Media, theme().text_secondary);
     if chat.tab == Tab::Settings {
-        c.fill_circle(32, c.h - 30, 20, RAIL_ACTIVE);
+        c.fill_circle(32, c.h - 30, 20, theme().rail_active);
     }
-    c.fill_circle(32, c.h - 30, 14, ACCENT);
-    centered(c, 32, c.h - 25, CHIP, ON_ACCENT, "Z");
+    c.fill_circle(32, c.h - 30, 14, theme().accent);
+    centered(c, 32, c.h - 25, CHIP, theme().on_accent, "Z");
 }
 
 pub fn tab_at(y: i32, window_h: i32) -> Option<Tab> {
@@ -591,7 +701,7 @@ pub fn tab_at(y: i32, window_h: i32) -> Option<Tab> {
 }
 
 fn calls_sidebar(c: &mut Canvas, side: i32, chat: &Chat) {
-    c.fill_rect(RAIL_W, 0, side - RAIL_W, c.h, BG_SIDEBAR);
+    c.fill_rect(RAIL_W, 0, side - RAIL_W, c.h, theme().bg_sidebar);
     let scroll = chat.panel_scroll;
     let content = chat.calls_place(|item, y| {
         let y = y - scroll;
@@ -599,46 +709,46 @@ fn calls_sidebar(c: &mut Canvas, side: i32, chat: &Chat) {
             calls_item(c, side, y, item, chat);
         }
     });
-    c.fill_rect(RAIL_W, 0, side - RAIL_W, CALLS_VIEW_TOP, BG_SIDEBAR);
-    font::draw(c, RAIL_W + 21, 39, SCREEN_TITLE, TEXT_PRIMARY, "Ligações");
-    icons::draw_centered(c, side - 87, HEADER_H / 2, Icon::Dialpad, TEXT_PRIMARY);
-    icons::draw_centered(c, side - 39, HEADER_H / 2, Icon::AddCall, TEXT_PRIMARY);
+    c.fill_rect(RAIL_W, 0, side - RAIL_W, CALLS_VIEW_TOP, theme().bg_sidebar);
+    font::draw(c, RAIL_W + 21, 39, SCREEN_TITLE, theme().text_primary, "Ligações");
+    icons::draw_centered(c, side - 87, HEADER_H / 2, Icon::Dialpad, theme().text_primary);
+    icons::draw_centered(c, side - 39, HEADER_H / 2, Icon::AddCall, theme().text_primary);
     search_field(c, side, chat, "Pesquisar nome, número ou @nomedeusuário", true);
     let view = c.h - CALLS_VIEW_TOP;
     scrollbar(c, side - 7, CALLS_VIEW_TOP, view, scroll, chat.max_panel_scroll(), content - CALLS_VIEW_TOP);
-    c.fill_rect(side - 1, 0, 1, c.h, DIVIDER);
+    c.fill_rect(side - 1, 0, 1, c.h, theme().divider);
 }
 
 fn calls_item(c: &mut Canvas, side: i32, y: i32, item: CallsItem, chat: &Chat) {
     let text_x = RAIL_W + 88;
     match item {
         CallsItem::FavoritesHeader => {
-            font::draw(c, RAIL_W + 21, y + 37, SECTION, TEXT_PRIMARY, "Favoritos");
+            font::draw(c, RAIL_W + 21, y + 37, SECTION, theme().text_primary, "Favoritos");
             let label = "Mostrar tudo";
             let w = font::measure(label, CHIP) + 34;
             let x = side - 29 - w;
-            c.fill_round_rect(x, y + 16, w, 32, 16, CHIP_BORDER);
-            c.fill_round_rect(x + 1, y + 17, w - 2, 30, 15, BG_SIDEBAR);
-            font::draw(c, x + 17, y + 37, CHIP, ACCENT, label);
+            c.fill_round_rect(x, y + 16, w, 32, 16, theme().chip_border);
+            c.fill_round_rect(x + 1, y + 17, w - 2, 30, 15, theme().bg_sidebar);
+            font::draw(c, x + 17, y + 37, CHIP, theme().accent, label);
         }
-        CallsItem::RecentsHeader => font::draw(c, RAIL_W + 21, y + 33, SECTION, TEXT_PRIMARY, "Recentes"),
+        CallsItem::RecentsHeader => font::draw(c, RAIL_W + 21, y + 33, SECTION, theme().text_primary, "Recentes"),
         CallsItem::Favorite(index) => {
             let call = chat.favorite(index);
             avatar(c, RAIL_W + 48, y + 36, 24, AVATAR_COLORS[index % AVATAR_COLORS.len()], call.name());
-            fitted(c, text_x, y + 43, NAME, TEXT_PRIMARY, call.name(), side - 112 - 16 - text_x);
-            icons::draw(c, side - 112, y + 24, Icon::Videocam, TEXT_PRIMARY);
-            icons::draw(c, side - 64, y + 24, Icon::Calls, TEXT_PRIMARY);
+            fitted(c, text_x, y + 43, NAME, theme().text_primary, call.name(), side - 112 - 16 - text_x);
+            icons::draw(c, side - 112, y + 24, Icon::Videocam, theme().text_primary);
+            icons::draw(c, side - 64, y + 24, Icon::Calls, theme().text_primary);
         }
         CallsItem::Recent(index) => {
             let call = chat.call(index);
             avatar(c, RAIL_W + 48, y + 36, 24, AVATAR_COLORS[(index + 3) % AVATAR_COLORS.len()], call.name());
             let time_w = font::measure(call.time(), META);
-            font::draw(c, side - 34 - time_w, y + 31, META, TEXT_SECONDARY, call.time());
-            fitted(c, text_x, y + 31, NAME, TEXT_PRIMARY, call.name(), side - 34 - time_w - 8 - text_x);
+            font::draw(c, side - 34 - time_w, y + 31, META, theme().text_secondary, call.time());
+            fitted(c, text_x, y + 31, NAME, theme().text_primary, call.name(), side - 34 - time_w - 8 - text_x);
             let (icon, label, color) = match call.kind {
-                CallKind::Received => (Icon::PhoneIncoming, "Ligação recebida", TEXT_SECONDARY),
-                CallKind::Missed => (Icon::PhoneIncoming, "Ligação perdida", MISSED),
-                CallKind::Outgoing => (Icon::PhoneOutgoing, "Ligação efetuada", TEXT_SECONDARY),
+                CallKind::Received => (Icon::PhoneIncoming, "Ligação recebida", theme().text_secondary),
+                CallKind::Missed => (Icon::PhoneIncoming, "Ligação perdida", theme().missed),
+                CallKind::Outgoing => (Icon::PhoneOutgoing, "Ligação efetuada", theme().text_secondary),
             };
             icons::draw(c, text_x, y + 40, icon, color);
             font::draw(c, text_x + 19, y + 53, PREVIEW, color, label);
@@ -655,10 +765,9 @@ fn calls_item(c: &mut Canvas, side: i32, y: i32, item: CallsItem, chat: &Chat) {
     }
 }
 
-const CONTACT_TINTS: [(u32, u32); 4] = [(0x092c3d, 0x53bdeb), (0x0e3a2a, 0x21c063), (0x362c1f, 0xffd279), (0x092642, 0x53a6fd)];
 
 fn new_chat_sidebar(c: &mut Canvas, side: i32, chat: &Chat) {
-    c.fill_rect(RAIL_W, 0, side - RAIL_W, c.h, BG_SIDEBAR);
+    c.fill_rect(RAIL_W, 0, side - RAIL_W, c.h, theme().bg_sidebar);
     let scroll = chat.panel_scroll;
     let action_icons = [Icon::GroupAddFilled, Icon::PersonAddFilled, Icon::CommunitiesFilled];
     let content = chat.contacts_place(|item, y| {
@@ -668,46 +777,46 @@ fn new_chat_sidebar(c: &mut Canvas, side: i32, chat: &Chat) {
         }
         match item {
             ContactsItem::Action(index) => {
-                c.fill_circle(RAIL_W + 48, y + 32, 24, ACCENT);
-                icons::draw_centered(c, RAIL_W + 48, y + 32, action_icons[index], ON_ACCENT);
-                font::draw(c, RAIL_W + 88, y + 37, NAME, TEXT_PRIMARY, NEW_CHAT_ACTIONS[index]);
+                c.fill_circle(RAIL_W + 48, y + 32, 24, theme().accent);
+                icons::draw_centered(c, RAIL_W + 48, y + 32, action_icons[index], theme().on_accent);
+                font::draw(c, RAIL_W + 88, y + 37, NAME, theme().text_primary, NEW_CHAT_ACTIONS[index]);
             }
             ContactsItem::Myself => {
                 contact_photo(c, RAIL_W + 48, y + 36, 0);
                 let mut label = [0u8; 64];
                 let name = chat.profile_name();
                 let text = join(&mut label, &["@", name, " (você)"]);
-                fitted(c, RAIL_W + 88, y + 30, NAME, TEXT_PRIMARY, text, side - 20 - (RAIL_W + 88));
-                font::draw(c, RAIL_W + 88, y + 54, PREVIEW, TEXT_SECONDARY, "Mensagens para mim");
+                fitted(c, RAIL_W + 88, y + 30, NAME, theme().text_primary, text, side - 20 - (RAIL_W + 88));
+                font::draw(c, RAIL_W + 88, y + 54, PREVIEW, theme().text_secondary, "Mensagens para mim");
             }
             ContactsItem::Number => {
                 contact_photo(c, RAIL_W + 48, y + 36, 1);
                 let mut label = [0u8; 64];
                 let text = join(&mut label, &["Conversar com ", chat.search.text()]);
-                fitted(c, RAIL_W + 88, y + 41, NAME, TEXT_PRIMARY, text, side - 20 - (RAIL_W + 88));
+                fitted(c, RAIL_W + 88, y + 41, NAME, theme().text_primary, text, side - 20 - (RAIL_W + 88));
             }
             ContactsItem::Letter(letter) => {
                 let mut utf8 = [0u8; 4];
-                font::draw(c, RAIL_W + 27, y + 45, PREVIEW, TEXT_SECONDARY, letter.encode_utf8(&mut utf8));
+                font::draw(c, RAIL_W + 27, y + 45, PREVIEW, theme().text_secondary, letter.encode_utf8(&mut utf8));
             }
             ContactsItem::Contact(index) => {
                 let contact = chat.contact(index);
                 contact_photo(c, RAIL_W + 48, y + 36, index + 1);
-                fitted(c, RAIL_W + 88, y + 41, NAME, TEXT_PRIMARY, contact.name(), side - 20 - (RAIL_W + 88));
+                fitted(c, RAIL_W + 88, y + 41, NAME, theme().text_primary, contact.name(), side - 20 - (RAIL_W + 88));
             }
         }
     });
-    c.fill_rect(RAIL_W, 0, side - RAIL_W, CALLS_VIEW_TOP, BG_SIDEBAR);
-    icons::draw_centered(c, RAIL_W + 31, HEADER_H / 2, Icon::Back, TEXT_PRIMARY);
-    font::draw(c, RAIL_W + 59, 37, NAME, TEXT_PRIMARY, "Nova conversa");
-    icons::draw_centered(c, side - 29, HEADER_H / 2, Icon::Dialpad, TEXT_PRIMARY);
+    c.fill_rect(RAIL_W, 0, side - RAIL_W, CALLS_VIEW_TOP, theme().bg_sidebar);
+    icons::draw_centered(c, RAIL_W + 31, HEADER_H / 2, Icon::Back, theme().text_primary);
+    font::draw(c, RAIL_W + 59, 37, NAME, theme().text_primary, "Nova conversa");
+    icons::draw_centered(c, side - 29, HEADER_H / 2, Icon::Dialpad, theme().text_primary);
     search_field(c, side, chat, "Pesquisar nome, número ou @nomedeusuário", true);
     scrollbar(c, side - 7, CALLS_VIEW_TOP, c.h - CALLS_VIEW_TOP, scroll, chat.max_panel_scroll(), content - CALLS_VIEW_TOP);
-    c.fill_rect(side - 1, 0, 1, c.h, DIVIDER);
+    c.fill_rect(side - 1, 0, 1, c.h, theme().divider);
 }
 
 fn starred_sidebar(c: &mut Canvas, side: i32, chat: &Chat) {
-    c.fill_rect(RAIL_W, 0, side - RAIL_W, c.h, BG_SIDEBAR);
+    c.fill_rect(RAIL_W, 0, side - RAIL_W, c.h, theme().bg_sidebar);
     let count = chat.starred_count();
     let scroll = chat.panel_scroll;
     let room = side - 20 - (RAIL_W + 20);
@@ -719,27 +828,27 @@ fn starred_sidebar(c: &mut Canvas, side: i32, chat: &Chat) {
         let Some(index) = chat.starred_nth(nth) else { break };
         let message = chat.index_message(index);
         let time_w = font::measure(message.time(), META);
-        fitted(c, RAIL_W + 20, y + 32, NAME, TEXT_PRIMARY, chat.conversation_name(message.chat as usize), room - time_w - 8);
-        font::draw(c, side - 20 - time_w, y + 32, META, TEXT_SECONDARY, message.time());
-        icons::draw(c, RAIL_W + 20, y + 44, Icon::StarSmall, TEXT_SECONDARY);
+        fitted(c, RAIL_W + 20, y + 32, NAME, theme().text_primary, chat.conversation_name(message.chat as usize), room - time_w - 8);
+        font::draw(c, side - 20 - time_w, y + 32, META, theme().text_secondary, message.time());
+        icons::draw(c, RAIL_W + 20, y + 44, Icon::StarSmall, theme().text_secondary);
         let author = if message.outgoing { "Você: " } else { "" };
         let mut line = [0u8; 160];
         let first = message.text().lines().next().unwrap_or("");
-        fitted(c, RAIL_W + 38, y + 56, PREVIEW, TEXT_SECONDARY, join(&mut line, &[author, first]), room - 18);
-        c.fill_rect(RAIL_W + 20, y + STARRED_ROW_H - 1, side - RAIL_W - 40, 1, DIVIDER);
+        fitted(c, RAIL_W + 38, y + 56, PREVIEW, theme().text_secondary, join(&mut line, &[author, first]), room - 18);
+        c.fill_rect(RAIL_W + 20, y + STARRED_ROW_H - 1, side - RAIL_W - 40, 1, theme().divider);
     }
     if count == 0 {
-        centered(c, (RAIL_W + side) / 2, 180, PREVIEW, TEXT_SECONDARY, "Nenhuma mensagem favorita");
+        centered(c, (RAIL_W + side) / 2, 180, PREVIEW, theme().text_secondary, "Nenhuma mensagem favorita");
     }
-    c.fill_rect(RAIL_W, 0, side - RAIL_W, HEADER_H, BG_SIDEBAR);
-    icons::draw_centered(c, RAIL_W + 31, HEADER_H / 2, Icon::Back, TEXT_PRIMARY);
-    font::draw(c, RAIL_W + 59, 37, NAME, TEXT_PRIMARY, "Mensagens favoritas");
+    c.fill_rect(RAIL_W, 0, side - RAIL_W, HEADER_H, theme().bg_sidebar);
+    icons::draw_centered(c, RAIL_W + 31, HEADER_H / 2, Icon::Back, theme().text_primary);
+    font::draw(c, RAIL_W + 59, 37, NAME, theme().text_primary, "Mensagens favoritas");
     scrollbar(c, side - 7, HEADER_H, c.h - HEADER_H, scroll, chat.max_panel_scroll(), HEADER_H + count as i32 * STARRED_ROW_H - HEADER_H);
-    c.fill_rect(side - 1, 0, 1, c.h, DIVIDER);
+    c.fill_rect(side - 1, 0, 1, c.h, theme().divider);
 }
 
 fn contact_photo(c: &mut Canvas, cx: i32, cy: i32, tint: usize) {
-    let (background, person) = CONTACT_TINTS[tint % CONTACT_TINTS.len()];
+    let (background, person) = theme().contact_tints[tint % theme().contact_tints.len()];
     c.fill_circle(cx, cy, 24, background);
     icons::draw_centered(c, cx, cy, Icon::Person, person);
 }
@@ -765,29 +874,29 @@ fn key_center(side: i32, row: i32, column: i32) -> (i32, i32) {
 }
 
 fn dialpad_sidebar(c: &mut Canvas, side: i32, chat: &Chat) {
-    c.fill_rect(RAIL_W, 0, side - RAIL_W, c.h, BG_SIDEBAR);
-    icons::draw_centered(c, RAIL_W + 31, HEADER_H / 2, Icon::Back, TEXT_PRIMARY);
-    font::draw(c, RAIL_W + 59, 37, NAME, TEXT_PRIMARY, "Telefone");
+    c.fill_rect(RAIL_W, 0, side - RAIL_W, c.h, theme().bg_sidebar);
+    icons::draw_centered(c, RAIL_W + 31, HEADER_H / 2, Icon::Back, theme().text_primary);
+    font::draw(c, RAIL_W + 59, 37, NAME, theme().text_primary, "Telefone");
     search_field(c, side, chat, "Telefone", false);
     let hint = if chat.search.text().is_empty() { "Insira um número de telefone para iniciar uma ligação" } else { "Nenhum resultado encontrado" };
-    centered(c, (RAIL_W + 1 + side - 9) / 2, 153, PREVIEW, TEXT_SECONDARY, hint);
+    centered(c, (RAIL_W + 1 + side - 9) / 2, 153, PREVIEW, theme().text_secondary, hint);
     for row in 0..4 {
         for column in 0..3 {
             let (cx, cy) = key_center(side, row, column);
             match (row, column) {
-                (3, 2) => icons::draw_centered(c, cx, cy, Icon::Backspace, TEXT_PRIMARY),
+                (3, 2) => icons::draw_centered(c, cx, cy, Icon::Backspace, theme().text_primary),
                 _ => {
                     let (key, letters) = KEYS[(row * 3 + column) as usize];
                     let mut utf8 = [0u8; 4];
-                    centered(c, cx, cy + 14, SCREEN_TITLE, TEXT_PRIMARY, key.encode_utf8(&mut utf8));
+                    centered(c, cx, cy + 14, SCREEN_TITLE, theme().text_primary, key.encode_utf8(&mut utf8));
                     if !letters.is_empty() {
-                        centered(c, cx, cy + 41, PREVIEW, TEXT_SECONDARY, letters);
+                        centered(c, cx, cy + 41, PREVIEW, theme().text_secondary, letters);
                     }
                 }
             }
         }
     }
-    c.fill_rect(side - 1, 0, 1, c.h, DIVIDER);
+    c.fill_rect(side - 1, 0, 1, c.h, theme().divider);
 }
 
 fn key_at(side: i32, x: i32, y: i32) -> Option<char> {
@@ -808,15 +917,15 @@ fn incoming_call(c: &mut Canvas, chat: &Chat) {
     dim(c);
     let (w, h) = (500, INCOMING_H);
     let (x, y) = ((c.w - w) / 2, (c.h - h) / 2);
-    c.fill_round_rect(x, y, w, h, 18, BG_PANEL);
+    c.fill_round_rect(x, y, w, h, 18, theme().bg_panel);
     avatar(c, x + 24 + 32, y + 24 + 32, 32, AVATAR_COLORS[3], chat.call_name());
-    font::draw(c, x + 24 + 80, y + 47, SCREEN_TITLE, TEXT_PRIMARY, chat.call_name());
-    font::draw(c, x + 24 + 80, y + 70, PREVIEW, PANEL_SUBTLE, "Ligação de voz do WhatsApp");
+    font::draw(c, x + 24 + 80, y + 47, SCREEN_TITLE, theme().text_primary, chat.call_name());
+    font::draw(c, x + 24 + 80, y + 70, PREVIEW, theme().panel_subtle, "Ligação de voz do WhatsApp");
     let (decline, answer) = incoming_buttons(c.w, c.h);
-    c.fill_round_rect(decline.0, decline.1, decline.2, decline.3, 18, RAIL_ACTIVE);
-    centered(c, decline.0 + decline.2 / 2, decline.1 + 23, CHIP, MISSED, "Recusar");
-    c.fill_round_rect(answer.0, answer.1, answer.2, answer.3, 18, ACCENT);
-    centered(c, answer.0 + answer.2 / 2, answer.1 + 23, CHIP, ON_ACCENT, "Atender");
+    c.fill_round_rect(decline.0, decline.1, decline.2, decline.3, 18, theme().rail_active);
+    centered(c, decline.0 + decline.2 / 2, decline.1 + 23, CHIP, theme().missed, "Recusar");
+    c.fill_round_rect(answer.0, answer.1, answer.2, answer.3, 18, theme().accent);
+    centered(c, answer.0 + answer.2 / 2, answer.1 + 23, CHIP, theme().on_accent, "Atender");
 }
 
 fn incoming_buttons(window_w: i32, window_h: i32) -> ((i32, i32, i32, i32), (i32, i32, i32, i32)) {
@@ -843,43 +952,43 @@ fn call_controls(window_w: i32, window_h: i32) -> ((i32, i32), (i32, i32)) {
 }
 
 fn call_screen(c: &mut Canvas, chat: &Chat) {
-    c.fill_rect(0, 0, c.w, c.h, BG_APP);
+    c.fill_rect(0, 0, c.w, c.h, theme().bg_app);
     let cx = c.w / 2;
     let start = cx - (16 + 8 + font::measure("Suas ligações pessoais são protegidas com a criptografia de ponta a ponta", PREVIEW)) / 2;
-    icons::draw(c, start, 32, Icon::Lock, PANEL_SUBTLE);
-    font::draw(c, start + 24, 45, PREVIEW, PANEL_SUBTLE, "Suas ligações pessoais são protegidas com a criptografia de ponta a ponta");
+    icons::draw(c, start, 32, Icon::Lock, theme().panel_subtle);
+    font::draw(c, start + 24, 45, PREVIEW, theme().panel_subtle, "Suas ligações pessoais são protegidas com a criptografia de ponta a ponta");
 
     let middle = c.h / 2 - 40;
     avatar_big(c, cx, middle - 70, 64, chat.call_name());
-    centered(c, cx, middle + 44, SCREEN_TITLE, TEXT_PRIMARY, chat.call_name());
+    centered(c, cx, middle + 44, SCREEN_TITLE, theme().text_primary, chat.call_name());
     let mut buffer = [0u8; 8];
     let status = match chat.call_phase {
         CallPhase::Active => chat.call_clock(&mut buffer),
         CallPhase::Ended => chat.call_reason(),
         _ => "Chamando…",
     };
-    centered(c, cx, middle + 76, 16, PANEL_SUBTLE, status);
+    centered(c, cx, middle + 76, 16, theme().panel_subtle, status);
     if chat.call_phase == CallPhase::Ended {
         return;
     }
 
     let (mute, end) = call_controls(c.w, c.h);
-    c.fill_circle(mute.0, mute.1, CALL_CONTROL_R, if chat.muted { TEXT_PRIMARY } else { RAIL_ACTIVE });
-    icon_mic(c, mute.0, mute.1, if chat.muted { BG_APP } else { TEXT_PRIMARY });
+    c.fill_circle(mute.0, mute.1, CALL_CONTROL_R, if chat.muted { theme().text_primary } else { theme().rail_active });
+    icon_mic(c, mute.0, mute.1, if chat.muted { theme().bg_app } else { theme().text_primary });
     if chat.muted {
         for i in -12..=12 {
-            c.fill_rect(mute.0 + i, mute.1 + i, 2, 2, MISSED);
+            c.fill_rect(mute.0 + i, mute.1 + i, 2, 2, theme().missed);
         }
     }
-    c.fill_circle(end.0, end.1, CALL_CONTROL_R, MISSED);
-    icons::draw_centered(c, end.0, end.1, Icon::CallEnd, TEXT_PRIMARY);
+    c.fill_circle(end.0, end.1, CALL_CONTROL_R, theme().missed);
+    icons::draw_centered(c, end.0, end.1, Icon::CallEnd, theme().text_primary);
 }
 
 fn avatar_big(c: &mut Canvas, cx: i32, cy: i32, radius: i32, name: &str) {
     c.fill_circle(cx, cy, radius, AVATAR_COLORS[3]);
     let mut utf8 = [0u8; 4];
     let initial = name.chars().next().unwrap_or('?').encode_utf8(&mut utf8);
-    centered(c, cx, cy + 10, SCREEN_TITLE, TEXT_PRIMARY, initial);
+    centered(c, cx, cy + 10, SCREEN_TITLE, theme().text_primary, initial);
 }
 
 fn dialog_layout(window_w: i32, window_h: i32, chat: &Chat) -> ((i32, i32, i32, i32), (i32, i32, i32, i32), Option<(i32, i32, i32, i32)>) {
@@ -900,17 +1009,17 @@ fn dialog_layout(window_w: i32, window_h: i32, chat: &Chat) -> ((i32, i32, i32, 
 fn dialog(c: &mut Canvas, chat: &Chat) {
     dim(c);
     let ((x, y, w, h), main, cancel) = dialog_layout(c.w, c.h, chat);
-    c.fill_round_rect(x, y, w, h, 18, BG_PANEL);
-    font::draw(c, x + 24, y + 43, SCREEN_TITLE, TEXT_PRIMARY, chat.dialog_title());
+    c.fill_round_rect(x, y, w, h, 18, theme().bg_panel);
+    font::draw(c, x + 24, y + 43, SCREEN_TITLE, theme().text_primary, chat.dialog_title());
     for (index, line) in font::lines(chat.dialog_body(), PREVIEW, 452).enumerate() {
-        font::draw(c, x + 24, y + 85 + index as i32 * 20, PREVIEW, PANEL_SUBTLE, line);
+        font::draw(c, x + 24, y + 85 + index as i32 * 20, PREVIEW, theme().panel_subtle, line);
     }
     let label = if chat.confirm_delete.is_some() || chat.confirm_remove.is_some() { "Apagar" } else if chat.confirm_clear.is_some() { "Limpar" } else { "OK" };
-    c.fill_round_rect(main.0, main.1, main.2, main.3, 18, if chat.confirming() { MISSED } else { ACCENT });
-    centered(c, main.0 + main.2 / 2, main.1 + 23, CHIP, ON_ACCENT, label);
+    c.fill_round_rect(main.0, main.1, main.2, main.3, 18, if chat.confirming() { theme().missed } else { theme().accent });
+    centered(c, main.0 + main.2 / 2, main.1 + 23, CHIP, theme().on_accent, label);
     if let Some(cancel) = cancel {
-        c.fill_round_rect(cancel.0, cancel.1, cancel.2, cancel.3, 18, RAIL_ACTIVE);
-        centered(c, cancel.0 + cancel.2 / 2, cancel.1 + 23, CHIP, TEXT_PRIMARY, "Cancelar");
+        c.fill_round_rect(cancel.0, cancel.1, cancel.2, cancel.3, 18, theme().rail_active);
+        centered(c, cancel.0 + cancel.2 / 2, cancel.1 + 23, CHIP, theme().text_primary, "Cancelar");
     }
 }
 
@@ -938,7 +1047,7 @@ fn forward_rect(window_w: i32, window_h: i32) -> (i32, i32, i32, i32) {
 fn forward_dialog(c: &mut Canvas, chat: &Chat) {
     dim(c);
     let (x, y, w, h) = forward_rect(c.w, c.h);
-    c.fill_round_rect(x, y, w, h, 18, BG_PANEL);
+    c.fill_round_rect(x, y, w, h, 18, theme().bg_panel);
     let (targets, count) = chat.forward_targets();
     let list_top = y + 64;
     for (row, &index) in targets[..count].iter().enumerate() {
@@ -948,13 +1057,13 @@ fn forward_dialog(c: &mut Canvas, chat: &Chat) {
         }
         let info = chat.conversation(index as usize);
         avatar(c, x + 48, top + FORWARD_ROW_H / 2, 20, AVATAR_COLORS[index as usize % AVATAR_COLORS.len()], info.name());
-        fitted(c, x + 84, top + FORWARD_ROW_H / 2 + 5, NAME, TEXT_PRIMARY, info.name(), w - 84 - 24);
+        fitted(c, x + 84, top + FORWARD_ROW_H / 2 + 5, NAME, theme().text_primary, info.name(), w - 84 - 24);
     }
-    c.fill_rect(x + 8, y, w - 16, 64, BG_PANEL);
-    c.fill_round_rect(x, y, w, 40, 18, BG_PANEL);
-    font::draw(c, x + 24, y + 43, SCREEN_TITLE, TEXT_PRIMARY, "Encaminhar para");
-    c.fill_rect(x + 8, list_top + FORWARD_LIST_H, w - 16, h - 64 - FORWARD_LIST_H, BG_PANEL);
-    c.fill_round_rect(x, y + h - 40, w, 40, 18, BG_PANEL);
+    c.fill_rect(x + 8, y, w - 16, 64, theme().bg_panel);
+    c.fill_round_rect(x, y, w, 40, 18, theme().bg_panel);
+    font::draw(c, x + 24, y + 43, SCREEN_TITLE, theme().text_primary, "Encaminhar para");
+    c.fill_rect(x + 8, list_top + FORWARD_LIST_H, w - 16, h - 64 - FORWARD_LIST_H, theme().bg_panel);
+    c.fill_round_rect(x, y + h - 40, w, 40, 18, theme().bg_panel);
 }
 
 fn forward_hit(x: i32, y: i32, window_w: i32, window_h: i32, chat: &Chat) -> Hit {
@@ -1012,24 +1121,24 @@ pub fn hover_button_menu_at(chat: &Chat, index: usize, window_w: i32) -> (i32, i
 }
 
 fn quote_block(c: &mut Canvas, x: i32, y: i32, w: i32, author: &str, text: &str, quoted_is_mine: bool, inside_mine: bool) {
-    let (background, bar) = (if inside_mine { 0x0f3a2b } else { 0x1b1d1d }, if quoted_is_mine { ACCENT } else { 0xa48ff5 });
+    let (background, bar) = (if inside_mine { theme().quote_bg_mine } else { theme().quote_bg_other }, if quoted_is_mine { theme().accent } else { theme().quote_bar });
     c.fill_round_rect(x, y, w, QUOTE_H - 6, 6, background);
     c.fill_round_rect(x, y, 5, QUOTE_H - 6, 2, bar);
     fitted(c, x + 13, y + 16, TINY_MEDIUM, bar, author, w - 22);
-    fitted(c, x + 13, y + 32, BODY, TEXT_SECONDARY, text, w - 22);
+    fitted(c, x + 13, y + 32, BODY, theme().text_secondary, text, w - 22);
 }
 
 fn reply_bar(c: &mut Canvas, x0: i32, chat: &Chat) {
     let Some(quoted) = chat.replying_to() else { return };
     let y = c.h - INPUT_H - REPLY_BAR_H;
-    c.fill_rect(x0, y, c.w - x0, REPLY_BAR_H, BG_SIDEBAR);
+    c.fill_rect(x0, y, c.w - x0, REPLY_BAR_H, theme().bg_sidebar);
     let (card_x, card_w) = (x0 + 12, c.w - x0 - 24 - 44);
-    let bar = if quoted.outgoing { ACCENT } else { 0xa48ff5 };
-    c.fill_round_rect(card_x, y + 8, card_w, REPLY_BAR_H - 12, 8, INPUT_PILL);
+    let bar = if quoted.outgoing { theme().accent } else { theme().quote_bar };
+    c.fill_round_rect(card_x, y + 8, card_w, REPLY_BAR_H - 12, 8, theme().input_pill);
     c.fill_round_rect(card_x, y + 8, 5, REPLY_BAR_H - 12, 2, bar);
     fitted(c, card_x + 16, y + 26, TINY_MEDIUM, bar, if chat.editing { "Editar mensagem" } else { chat.author_of(quoted) }, card_w - 28);
-    fitted(c, card_x + 16, y + 44, BODY, TEXT_SECONDARY, quoted.text(), card_w - 28);
-    cross(c, c.w - 34, y + REPLY_BAR_H / 2, TEXT_SECONDARY);
+    fitted(c, card_x + 16, y + 44, BODY, theme().text_secondary, quoted.text(), card_w - 28);
+    cross(c, c.w - 34, y + REPLY_BAR_H / 2, theme().text_secondary);
 }
 
 fn reply_close_center(window_w: i32, window_h: i32) -> (i32, i32) {
@@ -1057,20 +1166,20 @@ fn message_menu(c: &mut Canvas, chat: &Chat) {
     let Some((index, at_x, at_y)) = chat.message_menu else { return };
     let items = message_menu_items(chat, index);
     let (x, y, w, h) = message_menu_rect(at_x, at_y, c.w, c.h, items);
-    c.fill_round_rect(x, y, w, h, 16, CHIP_BORDER);
-    c.fill_round_rect(x + 1, y + 1, w - 2, h - 2, 15, BG_SIDEBAR);
+    c.fill_round_rect(x, y, w, h, 16, theme().chip_border);
+    c.fill_round_rect(x + 1, y + 1, w - 2, h - 2, 15, theme().bg_sidebar);
     for (index, emoji) in QUICK_REACTIONS.into_iter().enumerate() {
         if let Some(number) = font::emoji_index(emoji) {
             font::draw_emoji(c, x + 12 + index as i32 * 28, y + 5 + 13, number);
         }
     }
     let plus_x = x + 12 + QUICK_REACTIONS.len() as i32 * 28 + 9;
-    c.fill_circle(plus_x, y + 5 + 22, 11, RAIL_ACTIVE);
-    icon_plus(c, plus_x, y + 5 + 22, TEXT_PRIMARY);
-    c.fill_rect(x + 12, y + 5 + REACTION_ROW_H - 1, w - 24, 1, CHIP_BORDER);
+    c.fill_circle(plus_x, y + 5 + 22, 11, theme().rail_active);
+    icon_plus(c, plus_x, y + 5 + 22, theme().text_primary);
+    c.fill_rect(x + 12, y + 5 + REACTION_ROW_H - 1, w - 24, 1, theme().chip_border);
     for (slot, label) in MESSAGE_MENU_ITEMS.into_iter().take(items).enumerate() {
         let label = if slot == 3 && chat.index_message(index).starred { "Desfavoritar" } else { label };
-        font::draw(c, x + 24, y + 5 + REACTION_ROW_H + slot as i32 * 36 + 23, PREVIEW, if slot == 5 { MISSED } else { TEXT_PRIMARY }, label);
+        font::draw(c, x + 24, y + 5 + REACTION_ROW_H + slot as i32 * 36 + 23, PREVIEW, if slot == 5 { theme().missed } else { theme().text_primary }, label);
     }
 }
 
@@ -1102,8 +1211,8 @@ fn reactions_pill(c: &mut Canvas, bubble_x: i32, bubble_bottom: i32, bubble_w: i
     let h = 24;
     let x = if message.outgoing { bubble_x + bubble_w - w - 8 } else { bubble_x + 8 };
     let y = bubble_bottom - 10;
-    c.fill_round_rect(x, y, w, h, 12, DIVIDER);
-    c.fill_round_rect(x + 1, y + 1, w - 2, h - 2, 11, BG_SIDEBAR);
+    c.fill_round_rect(x, y, w, h, 12, theme().divider);
+    c.fill_round_rect(x + 1, y + 1, w - 2, h - 2, 11, theme().bg_sidebar);
     let mut at = x + 7;
     for slot in 0..shown {
         if let Some(index) = char::from_u32(message.tally[slot]).and_then(font::emoji_index) {
@@ -1112,7 +1221,7 @@ fn reactions_pill(c: &mut Canvas, bubble_x: i32, bubble_bottom: i32, bubble_w: i
         at += 20;
         if message.counts[slot] > 1 {
             let mut digits = [0u8; 3];
-            font::draw(c, at - 2, y + 17, META, TEXT_SECONDARY, number_text(message.counts[slot] as usize, &mut digits));
+            font::draw(c, at - 2, y + 17, META, theme().text_secondary, number_text(message.counts[slot] as usize, &mut digits));
             at += 10;
         }
     }
@@ -1182,19 +1291,19 @@ fn find_layout(x0: i32, window_w: i32) -> ((i32, i32, i32, i32), [(i32, i32); 3]
 }
 
 fn find_bar(c: &mut Canvas, x0: i32, chat: &Chat) {
-    c.fill_rect(x0, HEADER_H, c.w - x0, FIND_BAR_H, BG_SIDEBAR);
-    c.fill_rect(x0, HEADER_H + FIND_BAR_H - 1, c.w - x0, 1, DIVIDER);
+    c.fill_rect(x0, HEADER_H, c.w - x0, FIND_BAR_H, theme().bg_sidebar);
+    c.fill_rect(x0, HEADER_H + FIND_BAR_H - 1, c.w - x0, 1, theme().divider);
     let ((x, y, w, h), [up, down, close]) = find_layout(x0, c.w);
     if chat.focus == Focus::Find {
-        c.fill_round_rect(x - 2, y - 2, w + 4, h + 4, h / 2 + 2, ACCENT);
+        c.fill_round_rect(x - 2, y - 2, w + 4, h + 4, h / 2 + 2, theme().accent);
     }
-    c.fill_round_rect(x, y, w, h, h / 2, BG_SELECTED);
-    icons::draw_centered(c, x + 26, y + h / 2, Icon::SearchSmall, TEXT_SECONDARY);
+    c.fill_round_rect(x, y, w, h, h / 2, theme().bg_selected);
+    icons::draw_centered(c, x + 26, y + h / 2, Icon::SearchSmall, theme().text_secondary);
     let baseline = y + h / 2 + 5;
     let query = chat.find_text();
     let show_caret = chat.focus == Focus::Find && chat.caret_on && chat.window_focused;
     if query.is_empty() {
-        fitted(c, x + 48, baseline, PREVIEW, TEXT_SECONDARY, "Pesquisar", w - 72);
+        fitted(c, x + 48, baseline, PREVIEW, theme().text_secondary, "Pesquisar", w - 72);
         if show_caret {
             draw_caret(c, x + 48, (baseline - 13, 17));
         }
@@ -1210,12 +1319,12 @@ fn find_bar(c: &mut Canvas, x0: i32, chat: &Chat) {
             Some(position) => join(&mut label, &[number_text(position + 1, &mut digits), " de ", number_text(count, &mut other)]),
             None => "Nenhum resultado",
         };
-        font::draw(c, c.w - 132 - font::measure(text, PREVIEW), baseline, PREVIEW, TEXT_SECONDARY, text);
+        font::draw(c, c.w - 132 - font::measure(text, PREVIEW), baseline, PREVIEW, theme().text_secondary, text);
     }
     let active = chat.find_count() > 0;
-    chevron(c, up.0, up.1, true, if active { TEXT_PRIMARY } else { TEXT_SECONDARY });
-    chevron(c, down.0, down.1, false, if active { TEXT_PRIMARY } else { TEXT_SECONDARY });
-    cross(c, close.0, close.1, TEXT_PRIMARY);
+    chevron(c, up.0, up.1, true, if active { theme().text_primary } else { theme().text_secondary });
+    chevron(c, down.0, down.1, false, if active { theme().text_primary } else { theme().text_secondary });
+    cross(c, close.0, close.1, theme().text_primary);
 }
 
 pub enum FindHit {
@@ -1270,7 +1379,7 @@ fn story_ring(c: &mut Canvas, cx: i32, cy: i32, segments: u16, unseen: u16) {
                 let start = if segments == 1 { 0 } else { 50 + k * (length + 100) - 20 };
                 let end = if segments == 1 { TURN } else { start + length + 40 };
                 if position >= start && position < end {
-                    color = Some(if k >= segments - unseen as i32 { ACCENT } else { STORY_SEEN });
+                    color = Some(if k >= segments - unseen as i32 { theme().accent } else { theme().story_seen });
                     break;
                 }
             }
@@ -1318,20 +1427,20 @@ fn empty_pane(c: &mut Canvas, side: i32, icon: Icon, title: &str, hint: &str) {
     let lines = font::lines(hint, 16, 560).count() as i32;
     let height = 91 + 52 + 24 * lines;
     let top = (c.h - height) / 2 - 22;
-    icons::draw(c, cx - 32, top, icon, PANEL_ICON);
-    centered(c, cx, top + 122, EMPTY_TITLE, TEXT_PRIMARY, title);
+    icons::draw(c, cx - 32, top, icon, theme().panel_icon);
+    centered(c, cx, top + 122, EMPTY_TITLE, theme().text_primary, title);
     for (index, line) in font::lines(hint, 16, 560).enumerate() {
-        centered(c, cx, top + 160 + index as i32 * 24, 16, PANEL_SUBTLE, line);
+        centered(c, cx, top + 160 + index as i32 * 24, 16, theme().panel_subtle, line);
     }
 }
 
 fn panel_header(c: &mut Canvas, side: i32, title: &str) {
-    c.fill_rect(RAIL_W, 0, side - RAIL_W, HEADER_H, BG_SIDEBAR);
-    font::draw(c, RAIL_W + 21, 39, SCREEN_TITLE, TEXT_PRIMARY, title);
+    c.fill_rect(RAIL_W, 0, side - RAIL_W, HEADER_H, theme().bg_sidebar);
+    font::draw(c, RAIL_W + 21, 39, SCREEN_TITLE, theme().text_primary, title);
 }
 
 fn status_sidebar(c: &mut Canvas, side: i32, chat: &Chat) {
-    c.fill_rect(RAIL_W, 0, side - RAIL_W, c.h, BG_SIDEBAR);
+    c.fill_rect(RAIL_W, 0, side - RAIL_W, c.h, theme().bg_sidebar);
     let scroll = chat.panel_scroll;
     let content = chat.status_place(|item, y| {
         let y = y - scroll;
@@ -1343,15 +1452,15 @@ fn status_sidebar(c: &mut Canvas, side: i32, chat: &Chat) {
                 let (cx, cy) = (RAIL_W + 44, y + 36);
                 story_ring(c, cx, cy, 1, 0);
                 c.fill_circle(cx, cy, 20, AVATAR_COLORS[0]);
-                centered(c, cx, cy + 6, INITIAL_SMALL, TEXT_PRIMARY, "Z");
-                c.fill_circle(cx + 16, cy + 13, 11, BG_SIDEBAR);
-                c.fill_circle(cx + 16, cy + 13, 8, ACCENT);
-                icons::draw_centered(c, cx + 16, cy + 13, Icon::Add, ON_ACCENT);
-                font::draw(c, RAIL_W + 79, y + 32, NAME, TEXT_PRIMARY, "Meu status");
-                font::draw(c, RAIL_W + 79, y + 50, PREVIEW, TEXT_SECONDARY, chat.my_status().time());
+                centered(c, cx, cy + 6, INITIAL_SMALL, theme().text_primary, "Z");
+                c.fill_circle(cx + 16, cy + 13, 11, theme().bg_sidebar);
+                c.fill_circle(cx + 16, cy + 13, 8, theme().accent);
+                icons::draw_centered(c, cx + 16, cy + 13, Icon::Add, theme().on_accent);
+                font::draw(c, RAIL_W + 79, y + 32, NAME, theme().text_primary, "Meu status");
+                font::draw(c, RAIL_W + 79, y + 50, PREVIEW, theme().text_secondary, chat.my_status().time());
             }
-            StatusItem::RecentLabel => font::draw(c, RAIL_W + 27, y + 45, PREVIEW, TEXT_SECONDARY, "RECENTE"),
-            StatusItem::SeenLabel => font::draw(c, RAIL_W + 27, y + 45, PREVIEW, TEXT_SECONDARY, "VISTO"),
+            StatusItem::RecentLabel => font::draw(c, RAIL_W + 27, y + 45, PREVIEW, theme().text_secondary, "RECENTE"),
+            StatusItem::SeenLabel => font::draw(c, RAIL_W + 27, y + 45, PREVIEW, theme().text_secondary, "VISTO"),
             StatusItem::Story(index) => {
                 let story = chat.story(index);
                 let (cx, cy) = (RAIL_W + 44, y + 34);
@@ -1359,24 +1468,24 @@ fn status_sidebar(c: &mut Canvas, side: i32, chat: &Chat) {
                 c.fill_circle(cx, cy, 20, AVATAR_COLORS[(index + 1) % AVATAR_COLORS.len()]);
                 let mut utf8 = [0u8; 4];
                 let initial = story.name().chars().next().unwrap_or('?').encode_utf8(&mut utf8);
-                centered(c, cx, cy + 6, INITIAL_SMALL, TEXT_PRIMARY, initial);
-                fitted(c, RAIL_W + 79, y + 31, NAME, TEXT_PRIMARY, story.name(), side - RAIL_W - 79 - 40);
-                fitted(c, RAIL_W + 79, y + 53, PREVIEW, TEXT_SECONDARY, story.time(), side - RAIL_W - 79 - 40);
+                centered(c, cx, cy + 6, INITIAL_SMALL, theme().text_primary, initial);
+                fitted(c, RAIL_W + 79, y + 31, NAME, theme().text_primary, story.name(), side - RAIL_W - 79 - 40);
+                fitted(c, RAIL_W + 79, y + 53, PREVIEW, theme().text_secondary, story.time(), side - RAIL_W - 79 - 40);
             }
         }
     });
     panel_header(c, side, "Status");
     if chat.menu_open {
-        c.fill_circle(side - 87, HEADER_H / 2, 20, BG_SELECTED);
+        c.fill_circle(side - 87, HEADER_H / 2, 20, theme().bg_selected);
     }
-    icons::draw_centered(c, side - 87, HEADER_H / 2, Icon::Menu, TEXT_PRIMARY);
-    icons::draw_centered(c, side - 39, HEADER_H / 2, Icon::AddCircle, TEXT_PRIMARY);
+    icons::draw_centered(c, side - 87, HEADER_H / 2, Icon::Menu, theme().text_primary);
+    icons::draw_centered(c, side - 39, HEADER_H / 2, Icon::AddCircle, theme().text_primary);
     scrollbar(c, side - 7, HEADER_H, c.h - HEADER_H, scroll, chat.max_panel_scroll(), content - HEADER_H);
-    c.fill_rect(side - 1, 0, 1, c.h, DIVIDER);
+    c.fill_rect(side - 1, 0, 1, c.h, theme().divider);
 }
 
 fn channels_sidebar(c: &mut Canvas, side: i32, chat: &Chat) {
-    c.fill_rect(RAIL_W, 0, side - RAIL_W, c.h, BG_SIDEBAR);
+    c.fill_rect(RAIL_W, 0, side - RAIL_W, c.h, theme().bg_sidebar);
     let scroll = chat.panel_scroll;
     let right = side - 34;
     let content = chat.channels_place(|item, y| {
@@ -1390,69 +1499,69 @@ fn channels_sidebar(c: &mut Canvas, side: i32, chat: &Chat) {
                 avatar(c, RAIL_W + 48, y + 36, 24, AVATAR_COLORS[(index + 2) % AVATAR_COLORS.len()], channel.name());
                 let unread = channel.first > 0;
                 let time_w = font::measure(channel.time(), TINY_MEDIUM);
-                font::draw(c, right - time_w, y + 31, TINY_MEDIUM, if unread { ACCENT } else { TEXT_SECONDARY }, channel.time());
-                fitted(c, RAIL_W + 87, y + 30, NAME, TEXT_PRIMARY, channel.name(), right - time_w - 8 - (RAIL_W + 87));
+                font::draw(c, right - time_w, y + 31, TINY_MEDIUM, if unread { theme().accent } else { theme().text_secondary }, channel.time());
+                fitted(c, RAIL_W + 87, y + 30, NAME, theme().text_primary, channel.name(), right - time_w - 8 - (RAIL_W + 87));
                 let mut room = right - (RAIL_W + 87);
                 if unread {
                     let mut digits = [0u8; 3];
                     let text = number_text(channel.first as usize, &mut digits);
                     let w = (font::measure(text, TINY_MEDIUM) + 8).max(24);
-                    c.fill_round_rect(right - w, y + 39, w, 20, 10, ACCENT);
-                    centered(c, right - w / 2, y + 53, TINY_MEDIUM, ON_ACCENT, text);
+                    c.fill_round_rect(right - w, y + 39, w, 20, 10, theme().accent);
+                    centered(c, right - w / 2, y + 53, TINY_MEDIUM, theme().on_accent, text);
                     room -= w + 8;
                 }
-                fitted(c, RAIL_W + 87, y + 54, PREVIEW, TEXT_SECONDARY, channel.text(), room);
+                fitted(c, RAIL_W + 87, y + 54, PREVIEW, theme().text_secondary, channel.text(), room);
             }
-            ChannelsItem::SuggestionsHeader => font::draw(c, RAIL_W + 21, y + 31, CHIP, TEXT_SECONDARY, "Encontrar canais para seguir"),
+            ChannelsItem::SuggestionsHeader => font::draw(c, RAIL_W + 21, y + 31, CHIP, theme().text_secondary, "Encontrar canais para seguir"),
             ChannelsItem::Suggestion(index) => {
                 let suggestion = chat.suggestion(index);
                 avatar(c, RAIL_W + 48, y + 36, 24, AVATAR_COLORS[(index + 5) % AVATAR_COLORS.len()], suggestion.name());
                 let button_w = font::measure("Seguir", CHIP) + 32;
                 let button_x = side - 31 - button_w;
                 let name_room = button_x - 12 - (RAIL_W + 88) - if suggestion.flag { 20 } else { 0 };
-                fitted(c, RAIL_W + 88, y + 31, NAME, TEXT_PRIMARY, suggestion.name(), name_room);
+                fitted(c, RAIL_W + 88, y + 31, NAME, theme().text_primary, suggestion.name(), name_room);
                 if suggestion.flag {
                     let shown = font::measure(suggestion.name(), NAME).min(name_room);
-                    icons::draw(c, RAIL_W + 88 + shown + 2, y + 18, Icon::Verified, VERIFIED);
+                    icons::draw(c, RAIL_W + 88 + shown + 2, y + 18, Icon::Verified, theme().verified);
                 }
-                fitted(c, RAIL_W + 88, y + 53, PREVIEW, TEXT_SECONDARY, suggestion.text(), name_room);
-                c.fill_round_rect(button_x, y + 20, button_w, 32, 16, FOLLOW_BG);
-                font::draw(c, button_x + 16, y + 41, CHIP, CHIP_ACTIVE_TEXT, "Seguir");
+                fitted(c, RAIL_W + 88, y + 53, PREVIEW, theme().text_secondary, suggestion.text(), name_room);
+                c.fill_round_rect(button_x, y + 20, button_w, 32, 16, theme().follow_bg);
+                font::draw(c, button_x + 16, y + 41, CHIP, theme().chip_active_text, "Seguir");
             }
             ChannelsItem::DiscoverBar => {
                 let (x, top, w) = (RAIL_W + 11, y + 20, side - RAIL_W - 30);
-                c.fill_round_rect(x, top, w, 40, 20, CHIP_BORDER);
-                c.fill_round_rect(x + 1, top + 1, w - 2, 38, 19, BG_SIDEBAR);
+                c.fill_round_rect(x, top, w, 40, 20, theme().chip_border);
+                c.fill_round_rect(x + 1, top + 1, w - 2, 38, 19, theme().bg_sidebar);
                 let label = "Descobrir mais";
                 let start = x + w / 2 - (20 + 8 + font::measure(label, CHIP)) / 2;
-                icons::draw(c, start, top + 10, Icon::Grid, ACCENT);
-                font::draw(c, start + 28, top + 25, CHIP, ACCENT, label);
+                icons::draw(c, start, top + 10, Icon::Grid, theme().accent);
+                font::draw(c, start + 28, top + 25, CHIP, theme().accent, label);
             }
         }
     });
-    c.fill_rect(RAIL_W, 0, side - RAIL_W, CALLS_VIEW_TOP, BG_SIDEBAR);
+    c.fill_rect(RAIL_W, 0, side - RAIL_W, CALLS_VIEW_TOP, theme().bg_sidebar);
     panel_header(c, side, "Canais");
-    icons::draw_centered(c, side - 39, HEADER_H / 2, Icon::AddCircle, TEXT_PRIMARY);
+    icons::draw_centered(c, side - 39, HEADER_H / 2, Icon::AddCircle, theme().text_primary);
     search_field(c, side, chat, "Pesquisar", true);
     scrollbar(c, side - 7, CALLS_VIEW_TOP, c.h - CALLS_VIEW_TOP, scroll, chat.max_panel_scroll(), content - CALLS_VIEW_TOP);
-    c.fill_rect(side - 1, 0, 1, c.h, DIVIDER);
+    c.fill_rect(side - 1, 0, 1, c.h, theme().divider);
 }
 
 fn default_photo(c: &mut Canvas, cx: i32, cy: i32) {
     let radius = 60;
-    c.fill_circle(cx, cy, radius, PANEL_ICON);
-    c.fill_circle(cx, cy - 14, 22, PANEL_SUBTLE);
+    c.fill_circle(cx, cy, radius, theme().panel_icon);
+    c.fill_circle(cx, cy - 14, 22, theme().panel_subtle);
     for y in (cy + 14).max(c.y0)..(cy + radius - 1).min(c.y0 + c.rows) {
         let (dy_disc, dy_body) = (y - cy, y - (cy + 66));
         let half_disc = isqrt(((radius - 1) * (radius - 1) - dy_disc * dy_disc).max(0) as u32) as i32;
         let half_body = isqrt((46 * 46 - dy_body * dy_body).max(0) as u32) as i32;
         let half = half_disc.min(half_body);
-        c.fill_rect(cx - half, y, 2 * half, 1, PANEL_SUBTLE);
+        c.fill_rect(cx - half, y, 2 * half, 1, theme().panel_subtle);
     }
 }
 
 fn settings_sidebar(c: &mut Canvas, side: i32, chat: &Chat) {
-    c.fill_rect(RAIL_W, 0, side - RAIL_W, c.h, BG_SIDEBAR);
+    c.fill_rect(RAIL_W, 0, side - RAIL_W, c.h, theme().bg_sidebar);
     let scroll = chat.panel_scroll;
     default_photo(c, (RAIL_W + side) / 2 - 4, SETTINGS_PHOTO_TOP + 60 - scroll);
     let icons_by_row = [Icon::AccountCircle, Icon::Key, Icon::LockBig, Icon::ChatsOutline, Icon::Notifications, Icon::Keyboard, Icon::Help];
@@ -1461,21 +1570,21 @@ fn settings_sidebar(c: &mut Canvas, side: i32, chat: &Chat) {
         if y >= c.y0 + c.rows || y + SETTINGS_ROW_H <= c.y0 {
             continue;
         }
-        icons::draw(c, RAIL_W + 37, y + 22, icon, TEXT_SECONDARY);
-        font::draw(c, RAIL_W + 83, y + 29, NAME, TEXT_PRIMARY, title);
-        font::draw(c, RAIL_W + 83, y + 51, PREVIEW, TEXT_SECONDARY, hint);
+        icons::draw(c, RAIL_W + 37, y + 22, icon, theme().text_secondary);
+        font::draw(c, RAIL_W + 83, y + 29, NAME, theme().text_primary, title);
+        font::draw(c, RAIL_W + 83, y + 51, PREVIEW, theme().text_secondary, hint);
     }
     let y = SETTINGS_ROWS_TOP + SETTINGS_ENTRIES.len() as i32 * SETTINGS_ROW_H - scroll;
-    icons::draw(c, RAIL_W + 37, y + 18, Icon::Logout, MISSED);
-    font::draw(c, RAIL_W + 83, y + 35, NAME, MISSED, "Desconectar");
-    c.fill_rect(RAIL_W + 29, y + SETTINGS_LOGOUT_H + 12, side - RAIL_W - 67, 1, DIVIDER);
+    icons::draw(c, RAIL_W + 37, y + 18, Icon::Logout, theme().missed);
+    font::draw(c, RAIL_W + 83, y + 35, NAME, theme().missed, "Desconectar");
+    c.fill_rect(RAIL_W + 29, y + SETTINGS_LOGOUT_H + 12, side - RAIL_W - 67, 1, theme().divider);
 
-    c.fill_rect(RAIL_W, 0, side - RAIL_W, CALLS_VIEW_TOP, BG_SIDEBAR);
+    c.fill_rect(RAIL_W, 0, side - RAIL_W, CALLS_VIEW_TOP, theme().bg_sidebar);
     let name = if chat.profile_name().is_empty() { "Configurações" } else { chat.profile_name() };
     panel_header(c, side, name);
     search_field(c, side, chat, "Pesquisar", true);
     scrollbar(c, side - 7, CALLS_VIEW_TOP, c.h - CALLS_VIEW_TOP, scroll, chat.max_panel_scroll(), chat.settings_height() - CALLS_VIEW_TOP);
-    c.fill_rect(side - 1, 0, 1, c.h, DIVIDER);
+    c.fill_rect(side - 1, 0, 1, c.h, theme().divider);
 }
 
 const PANE_BUTTONS: [(&str, Icon); 3] = [("Iniciar ligação", Icon::VideoCall), ("Novo link de ligação", Icon::Link), ("Ligar para um telefone", Icon::Dialpad)];
@@ -1496,24 +1605,24 @@ fn pane_button_centers(side: i32, window_w: i32) -> [i32; 3] {
 fn calls_pane(c: &mut Canvas, side: i32) {
     let cx = (side + c.w) / 2 + 2;
     let top = (c.h - 316) / 2 - 12;
-    icons::draw(c, cx - 32, top, Icon::VideocamBig, PANEL_ICON);
-    centered(c, cx, top + 120, EMPTY_TITLE, TEXT_PRIMARY, "Ligações de voz e vídeo");
+    icons::draw(c, cx - 32, top, Icon::VideocamBig, theme().panel_icon);
+    centered(c, cx, top + 120, EMPTY_TITLE, theme().text_primary, "Ligações de voz e vídeo");
     let hint = "Compartilhe sua tela, reaja com emojis e muito mais com até 32 pessoas.";
     for (index, line) in font::lines(hint, 16, 480).enumerate() {
-        centered(c, cx, top + 158 + index as i32 * 24, 16, PANEL_SUBTLE, line);
+        centered(c, cx, top + 158 + index as i32 * 24, 16, theme().panel_subtle, line);
     }
 
     let centers = pane_button_centers(side, c.w);
     for ((label, icon), center) in PANE_BUTTONS.into_iter().zip(centers) {
-        c.fill_circle(center, top + 268, 24, RAIL_ACTIVE);
-        icons::draw_centered(c, center, top + 268, icon, TEXT_PRIMARY);
-        centered(c, center, top + 313, LABEL, TEXT_PRIMARY, label);
+        c.fill_circle(center, top + 268, 24, theme().rail_active);
+        icons::draw_centered(c, center, top + 268, icon, theme().text_primary);
+        centered(c, center, top + 313, LABEL, theme().text_primary, label);
     }
 
     let note = "Suas ligações pessoais são protegidas com a criptografia de ponta a ponta";
     let start = cx - (16 + 8 + font::measure(note, PREVIEW)) / 2;
-    icons::draw(c, start, c.h - 58, Icon::Lock, PANEL_SUBTLE);
-    font::draw(c, start + 24, c.h - 45, PREVIEW, PANEL_SUBTLE, note);
+    icons::draw(c, start, c.h - 58, Icon::Lock, theme().panel_subtle);
+    font::draw(c, start + 24, c.h - 45, PREVIEW, theme().panel_subtle, note);
 }
 
 fn conversation_row(c: &mut Canvas, side: i32, y: i32, index: usize, chat: &Chat) {
@@ -1521,7 +1630,7 @@ fn conversation_row(c: &mut Canvas, side: i32, y: i32, index: usize, chat: &Chat
     let selected = chat.open && index == chat.selected;
     let (left, right) = (RAIL_W + 12, side - 12);
     if selected {
-        c.fill_round_rect(left, y + 2, right - left, ROW_H - 4, 16, BG_SELECTED);
+        c.fill_round_rect(left, y + 2, right - left, ROW_H - 4, 16, theme().bg_selected);
     }
     avatar(c, RAIL_W + 48, y + ROW_H / 2, 24, AVATAR_COLORS[index % AVATAR_COLORS.len()], info.name());
 
@@ -1532,8 +1641,8 @@ fn conversation_row(c: &mut Canvas, side: i32, y: i32, index: usize, chat: &Chat
     let unread = info.unread > 0;
     let text_x = RAIL_W + 86;
     let time_w = font::measure(time, META);
-    font::draw(c, right - 12 - time_w, y + 31, META, if unread { ACCENT } else { TEXT_SECONDARY }, time);
-    fitted(c, text_x, y + 31, NAME, TEXT_PRIMARY, info.name(), right - 12 - time_w - 8 - text_x);
+    font::draw(c, right - 12 - time_w, y + 31, META, if unread { theme().accent } else { theme().text_secondary }, time);
+    fitted(c, text_x, y + 31, NAME, theme().text_primary, info.name(), right - 12 - time_w - 8 - text_x);
 
     let badge_w = if unread { (font::measure(number_text(info.unread as usize, &mut [0u8; 3]), META) + 10).max(20) } else { 0 };
     let silenced_room = if info.silenced { 22 } else { 0 };
@@ -1541,64 +1650,37 @@ fn conversation_row(c: &mut Canvas, side: i32, y: i32, index: usize, chat: &Chat
     let room = right - 12 - badge_room - text_x;
     let draft = chat.draft_of(index);
     if draft.is_empty() {
-        fitted(c, text_x, y + 54, PREVIEW, TEXT_SECONDARY, preview, room);
+        fitted(c, text_x, y + 54, PREVIEW, theme().text_secondary, preview, room);
     } else {
         let label = "Rascunho:";
         let label_w = font::measure(label, PREVIEW) + 4;
-        font::draw(c, text_x, y + 54, PREVIEW, ACCENT, label);
-        fitted(c, text_x + label_w, y + 54, PREVIEW, TEXT_SECONDARY, draft, room - label_w);
+        font::draw(c, text_x, y + 54, PREVIEW, theme().accent, label);
+        fitted(c, text_x + label_w, y + 54, PREVIEW, theme().text_secondary, draft, room - label_w);
     }
     if info.silenced {
         let x = right - 12 - if unread { badge_w + 6 } else { 0 } - 16;
-        icons::draw(c, x, y + 41, Icon::Muted, TEXT_SECONDARY);
+        icons::draw(c, x, y + 41, Icon::Muted, theme().text_secondary);
     }
     if unread {
         let mut digits = [0u8; 3];
         let text = number_text(info.unread as usize, &mut digits);
         let w = badge_w;
-        c.fill_round_rect(right - 12 - w, y + 40, w, 20, 10, ACCENT);
-        centered(c, right - 12 - w / 2, y + 54, META, ON_ACCENT, text);
+        c.fill_round_rect(right - 12 - w, y + 40, w, 20, 10, theme().accent);
+        centered(c, right - 12 - w / 2, y + 54, META, theme().on_accent, text);
     }
 }
 
 fn welcome(c: &mut Canvas, x0: i32, _chat: &Chat) {
     let cx = (x0 + c.w) / 2;
-    let top = (c.h - 468) / 2 + 8;
-    c.fill_round_rect(cx - 176, top, 352, 364, 24, BG_SIDEBAR);
-    let art = top + 40;
-    c.fill_round_rect(cx - 50, art, 100, 66, 8, CHIP_ACTIVE_TEXT);
-    c.fill_round_rect(cx - 45, art + 5, 90, 56, 5, CHIP_ACTIVE);
-    c.fill_round_rect(cx - 62, art + 68, 124, 6, 3, CHIP_ACTIVE_TEXT);
-    c.fill_round_rect(cx - 36, art + 12, 30, 42, 4, ACCENT);
-    c.fill_round_rect(cx - 2, art + 12, 38, 42, 4, INPUT_PILL);
-    icons::draw_centered(c, cx + 17, art + 33, Icon::Calls, ACCENT);
-    for (index, line) in ["As ligações de voz e vídeo já", "estão disponíveis"].into_iter().enumerate() {
-        centered(c, cx, top + 201 + index as i32 * 28, SCREEN_TITLE, TEXT_PRIMARY, line);
-    }
-    for (index, line) in ["Agora você pode fazer e participar de ligações", "no WhatsApp Web."].into_iter().enumerate() {
-        centered(c, cx, top + 259 + index as i32 * 20, PREVIEW, TEXT_SECONDARY, line);
-    }
-    let label = "Acessar a aba Ligações";
-    let width = font::measure(label, CHIP) + 32;
-    c.fill_round_rect(cx - width / 2, top + 308, width, 32, 16, FOLLOW_BG);
-    centered(c, cx, top + 329, CHIP, CHIP_ACTIVE_TEXT, label);
-
-    let shortcuts = [("Enviar documento", Icon::Description), ("Adicionar contato", Icon::PersonAdd), ("Nova ligação", Icon::VideoCall), ("Perguntar à Meta AI", Icon::Meta)];
-    let gap = 32 * 64;
-    let widths = shortcuts.map(|(label, _)| font::measure_exact(label, LABEL));
-    let mut x64 = cx * 64 - (widths.iter().sum::<i32>() + 3 * gap) / 2;
-    for ((label, icon), width) in shortcuts.into_iter().zip(widths) {
-        let center = (x64 + width / 2 + 32) / 64;
-        c.fill_round_rect(center - 30, top + 396, 60, 48, 24, RAIL_ACTIVE);
-        icons::draw_centered(c, center, top + 420, icon, if matches!(icon, Icon::Meta) { META_PURPLE } else { TEXT_PRIMARY });
-        centered(c, center, top + 464, LABEL, TEXT_PRIMARY, label);
-        x64 += width + gap;
-    }
+    let cy = c.h / 2;
+    icons::draw_centered(c, cx, cy - 46, Icon::Calls, theme().accent);
+    centered(c, cx, cy, SCREEN_TITLE, theme().text_primary, "ZapZap");
+    centered(c, cx, cy + 30, PREVIEW, theme().text_secondary, "Escolha uma conversa para começar.");
 }
 
 fn conversation(c: &mut Canvas, x0: i32, chat: &Chat) {
     let w = c.w - x0;
-    c.fill_rect(x0, 0, w, c.h, BG_CHAT);
+    c.fill_rect(x0, 0, w, c.h, theme().bg_chat);
     let content_top = HEADER_H - chat.conversation_scroll;
 
     let text_limit = chat.text_limit();
@@ -1615,21 +1697,21 @@ fn conversation(c: &mut Canvas, x0: i32, chat: &Chat) {
     }
 
     let info = chat.conversation(chat.selected);
-    c.fill_rect(x0, 0, w, HEADER_H, BG_SIDEBAR);
+    c.fill_rect(x0, 0, w, HEADER_H, theme().bg_sidebar);
     avatar(c, x0 + 36, HEADER_H / 2, 20, AVATAR_COLORS[chat.selected % AVATAR_COLORS.len()], info.name());
-    font::draw(c, x0 + 71, 27, NAME_BOLD, TEXT_PRIMARY, info.name());
-    font::draw(c, x0 + 71, 46, META, TEXT_SECONDARY, info.status());
-    icon_video(c, c.w - 204, HEADER_H / 2, TEXT_PRIMARY);
-    icons::draw_centered(c, c.w - 148, HEADER_H / 2, Icon::Calls, TEXT_PRIMARY);
-    icons::draw_centered(c, c.w - 92, HEADER_H / 2, Icon::Search, TEXT_PRIMARY);
+    font::draw(c, x0 + 71, 27, NAME_BOLD, theme().text_primary, info.name());
+    font::draw(c, x0 + 71, 46, META, theme().text_secondary, info.status());
+    icon_video(c, c.w - 204, HEADER_H / 2, theme().text_primary);
+    icons::draw_centered(c, c.w - 148, HEADER_H / 2, Icon::Calls, theme().text_primary);
+    icons::draw_centered(c, c.w - 92, HEADER_H / 2, Icon::Search, theme().text_primary);
     if chat.chat_menu_open {
-        c.fill_circle(c.w - 36, HEADER_H / 2, 20, BG_SELECTED);
+        c.fill_circle(c.w - 36, HEADER_H / 2, 20, theme().bg_selected);
     }
-    icons::draw_centered(c, c.w - 36, HEADER_H / 2, Icon::Menu, TEXT_PRIMARY);
+    icons::draw_centered(c, c.w - 36, HEADER_H / 2, Icon::Menu, theme().text_primary);
 
     if !chat.banner.text().is_empty() {
-        c.fill_rect(x0, HEADER_H, w, 30, BANNER_BG);
-        centered(c, x0 + w / 2, HEADER_H + 20, PREVIEW, BANNER_TEXT, chat.banner.text());
+        c.fill_rect(x0, HEADER_H, w, 30, theme().banner_bg);
+        centered(c, x0 + w / 2, HEADER_H + 20, PREVIEW, theme().banner_text, chat.banner.text());
     }
     if chat.find_open {
         find_bar(c, x0, chat);
@@ -1637,15 +1719,15 @@ fn conversation(c: &mut Canvas, x0: i32, chat: &Chat) {
     reply_bar(c, x0, chat);
     if !chat.at_bottom() {
         let (cx, cy) = scroll_button_center(c.w, c.h - chat.reply_bar_h());
-        c.fill_circle(cx, cy, 21, DIVIDER);
-        c.fill_circle(cx, cy, 20, BG_SIDEBAR);
-        chevron(c, cx, cy, false, TEXT_SECONDARY);
+        c.fill_circle(cx, cy, 21, theme().divider);
+        c.fill_circle(cx, cy, 20, theme().bg_sidebar);
+        chevron(c, cx, cy, false, theme().text_secondary);
         if chat.below_count > 0 {
             let mut digits = [0u8; 3];
             let text = number_text(chat.below_count as usize, &mut digits);
             let w = (font::measure(text, TINY_MEDIUM) + 10).max(20);
-            c.fill_round_rect(cx + 8, cy - 32, w, 20, 10, ACCENT);
-            centered(c, cx + 8 + w / 2, cy - 18, TINY_MEDIUM, ON_ACCENT, text);
+            c.fill_round_rect(cx + 8, cy - 32, w, 20, 10, theme().accent);
+            centered(c, cx + 8 + w / 2, cy - 18, TINY_MEDIUM, theme().on_accent, text);
         }
     }
     input_bar(c, x0, chat);
@@ -1663,8 +1745,8 @@ pub fn picker_rect(sidebar_w: i32, window_h: i32) -> (i32, i32, i32, i32) {
 
 fn emoji_picker(c: &mut Canvas, x0: i32, chat: &Chat) {
     let (x, y, w, h) = picker_rect(x0, c.h);
-    c.fill_round_rect(x - 1, y - 1, w + 2, h + 2, 13, BG_SELECTED);
-    c.fill_round_rect(x, y, w, h, 12, BG_PANEL);
+    c.fill_round_rect(x - 1, y - 1, w + 2, h + 2, 13, theme().bg_selected);
+    c.fill_round_rect(x, y, w, h, 12, theme().bg_panel);
     let total = font::emoji_total();
     for row in 0..PICKER_ROWS {
         for col in 0..PICKER_COLS {
@@ -1734,10 +1816,10 @@ fn bubble(c: &mut Canvas, x0: i32, y: i32, message: &crate::chat::Message, start
     let x = if message.outgoing { c.w - BUBBLE_MARGIN - 4 - width } else { x0 + BUBBLE_MARGIN };
     let flashed = chat.flash == Some(chat.index_of(message));
     let color = match (message.outgoing, flashed) {
-        (true, false) => BUBBLE_OUT,
-        (true, true) => 0x1f6a4a,
-        (false, false) => BUBBLE_IN,
-        (false, true) => 0x3b3f3f,
+        (true, false) => theme().bubble_out,
+        (true, true) => theme().button_mine,
+        (false, false) => theme().bubble_in,
+        (false, true) => theme().button_other,
     };
     c.fill_round_rect(x, y, width, shape.height, BUBBLE_RADIUS, color);
     if starts_run {
@@ -1750,14 +1832,14 @@ fn bubble(c: &mut Canvas, x0: i32, y: i32, message: &crate::chat::Message, start
 
     if chat.hover == Some(chat.index_of(message)) && !message.deleted && message.id().len() > 0 {
         let bx = if message.outgoing { x - 24 } else { x + width + 24 };
-        c.fill_circle(bx, y + 22, 15, BG_SIDEBAR);
-        icon_smiley(c, bx, y + 22, TEXT_SECONDARY, BG_SIDEBAR);
+        c.fill_circle(bx, y + 22, 15, theme().bg_sidebar);
+        icon_smiley(c, bx, y + 22, theme().text_secondary, theme().bg_sidebar);
     }
     let query = chat.find_query();
-    let highlight = if chat.is_current_find(message) { FIND_CURRENT } else { FIND_MATCH };
+    let highlight = if chat.is_current_find(message) { theme().find_current } else { theme().find_match };
     let author_h = if message.author().is_empty() { 0 } else { crate::chat::AUTHOR_H };
     if author_h > 0 {
-        fitted(c, x + BUBBLE_PAD_X, y + 18, TINY_MEDIUM, ACCENT, message.author(), width - 2 * BUBBLE_PAD_X);
+        fitted(c, x + BUBBLE_PAD_X, y + 18, TINY_MEDIUM, theme().accent, message.author(), width - 2 * BUBBLE_PAD_X);
     }
     let quote_offset = author_h + match chat.quoted_by(message) {
         Some(quoted) => {
@@ -1781,21 +1863,21 @@ fn bubble(c: &mut Canvas, x0: i32, y: i32, message: &crate::chat::Message, start
             c.fill_round_rect(left - 1, baseline - 13, font::measure(&line[start..end], BODY) + 2, 17, 3, highlight);
             from = end;
         }
-        font::draw(c, x + BUBBLE_PAD_X, baseline, BODY, if message.deleted { TEXT_SECONDARY } else { TEXT_PRIMARY }, line);
+        font::draw(c, x + BUBBLE_PAD_X, baseline, BODY, if message.deleted { theme().text_secondary } else { theme().text_primary }, line);
     }
 
     let baseline = y + shape.height - BUBBLE_PAD_Y - if shape.time_inline { 5 } else { 3 };
     let right = x + width - BUBBLE_PAD_X;
     let time_x = right - meta_width(message.time(), message.outgoing, false);
-    font::draw(c, time_x, baseline, META, if message.outgoing { TEXT_OUT_META } else { TEXT_SECONDARY }, message.time());
+    font::draw(c, time_x, baseline, META, if message.outgoing { theme().text_out_meta } else { theme().text_secondary }, message.time());
     if message.starred {
-        icons::draw(c, time_x - crate::chat::STAR_WIDTH + 1, baseline - 11, Icon::StarSmall, if message.outgoing { TEXT_OUT_META } else { TEXT_SECONDARY });
+        icons::draw(c, time_x - crate::chat::STAR_WIDTH + 1, baseline - 11, Icon::StarSmall, if message.outgoing { theme().text_out_meta } else { theme().text_secondary });
     }
     if message.outgoing {
         let (icon, tick) = match message.delivery {
-            Delivery::Sent => (Icon::Check, TEXT_OUT_META),
-            Delivery::Delivered => (Icon::CheckDouble, TEXT_OUT_META),
-            Delivery::Read => (Icon::CheckDouble, READ_TICK),
+            Delivery::Sent => (Icon::Check, theme().text_out_meta),
+            Delivery::Delivered => (Icon::CheckDouble, theme().text_out_meta),
+            Delivery::Read => (Icon::CheckDouble, theme().read_tick),
             Delivery::Failed => return,
         };
         let ticks_x = right - TICKS_WIDTH;
@@ -1809,40 +1891,40 @@ fn media_block(c: &mut Canvas, x: i32, y: i32, w: i32, h: i32, message: &crate::
     if y >= c.y0 + c.rows || y + h <= c.y0 {
         return;
     }
-    let inside = if message.outgoing { 0x0f3a2b } else { 0x1b1d1d };
+    let inside = if message.outgoing { theme().quote_bg_mine } else { theme().quote_bg_other };
     match message.kind {
         MEDIA_AUDIO => {
             c.fill_round_rect(x, y, w, h, 8, inside);
-            c.fill_circle(x + 24, y + h / 2, 16, TEXT_SECONDARY);
+            c.fill_circle(x + 24, y + h / 2, 16, theme().text_secondary);
             for column in 0..10 {
                 let half = (10 - column) * 6 / 10;
                 c.fill_rect(x + 19 + column, y + h / 2 - half, 1, 2 * half + 1, inside);
             }
-            c.fill_rect(x + 52, y + h / 2, w - 68, 2, TEXT_SECONDARY);
-            c.fill_circle(x + 52, y + h / 2 + 1, 4, TEXT_SECONDARY);
-            font::draw(c, x + 52, y + h - 6, META, TEXT_SECONDARY, message.label());
+            c.fill_rect(x + 52, y + h / 2, w - 68, 2, theme().text_secondary);
+            c.fill_circle(x + 52, y + h / 2 + 1, 4, theme().text_secondary);
+            font::draw(c, x + 52, y + h - 6, META, theme().text_secondary, message.label());
         }
         MEDIA_DOCUMENT => {
             c.fill_round_rect(x, y, w, h, 8, inside);
-            icons::draw_centered(c, x + 28, y + h / 2, Icon::Description, TEXT_SECONDARY);
-            fitted(c, x + 54, y + h / 2 + 5, BODY, TEXT_PRIMARY, message.label(), w - 66);
+            icons::draw_centered(c, x + 28, y + h / 2, Icon::Description, theme().text_secondary);
+            fitted(c, x + 54, y + h / 2 + 5, BODY, theme().text_primary, message.label(), w - 66);
         }
         kind => {
-            c.fill_round_rect(x, y, w, h, 6, 0x232626);
+            c.fill_round_rect(x, y, w, h, 6, theme().media_bg);
             match chat.thumb_of(message) {
                 Some((pixels, tw, th)) => draw_thumb(c, x, y, w, h, pixels, tw, th),
-                None => centered(c, x + w / 2, y + h / 2 + 5, PREVIEW, TEXT_SECONDARY, message.kind_word()),
+                None => centered(c, x + w / 2, y + h / 2 + 5, PREVIEW, theme().text_secondary, message.kind_word()),
             }
             if kind == crate::chat::MEDIA_VIDEO {
-                c.fill_circle(x + w / 2, y + h / 2, 22, 0x161717);
+                c.fill_circle(x + w / 2, y + h / 2, 22, theme().media_shade);
                 for column in 0..14 {
                     let half = (14 - column) * 9 / 14;
-                    c.fill_rect(x + w / 2 - 6 + column, y + h / 2 - half, 1, 2 * half + 1, TEXT_PRIMARY);
+                    c.fill_rect(x + w / 2 - 6 + column, y + h / 2 - half, 1, 2 * half + 1, theme().text_primary);
                 }
                 let label = message.label();
                 let chip = font::measure(label, META) + 12;
-                c.fill_round_rect(x + 6, y + h - 24, chip, 18, 6, 0x161717);
-                font::draw(c, x + 12, y + h - 10, META, TEXT_PRIMARY, label);
+                c.fill_round_rect(x + 6, y + h - 24, chip, 18, 6, theme().media_shade);
+                font::draw(c, x + 12, y + h - 10, META, theme().text_primary, label);
             }
         }
     }
@@ -1884,8 +1966,8 @@ fn day_chip(c: &mut Canvas, x0: i32, w: i32, top: i32, day: u16) {
     let mut buffer = [0u8; 10];
     let label = crate::chat::day_chip(day, &mut buffer);
     let chip_w = font::measure(label, META) + 24;
-    c.fill_round_rect(x0 + w / 2 - chip_w / 2, top + 14, chip_w, 26, 8, BG_CHIP);
-    centered(c, x0 + w / 2, top + 31, META, TEXT_SECONDARY, label);
+    c.fill_round_rect(x0 + w / 2 - chip_w / 2, top + 14, chip_w, 26, 8, theme().bg_chip);
+    centered(c, x0 + w / 2, top + 31, META, theme().text_secondary, label);
 }
 
 pub fn message_box(sidebar_w: i32, window_w: i32) -> (i32, i32) {
@@ -1900,23 +1982,23 @@ fn send_center(window_w: i32, window_h: i32) -> (i32, i32) {
 
 fn input_bar(c: &mut Canvas, x0: i32, chat: &Chat) {
     let y = c.h - INPUT_H;
-    c.fill_rect(x0, y, c.w - x0, INPUT_H, BG_SIDEBAR);
+    c.fill_rect(x0, y, c.w - x0, INPUT_H, theme().bg_sidebar);
     let (box_x, box_w) = message_box(x0, c.w);
-    c.fill_round_rect(box_x, y + 6, box_w, 52, 26, INPUT_PILL);
-    icon_plus(c, x0 + 36, y + INPUT_H / 2, TEXT_SECONDARY);
-    icon_smiley(c, x0 + 76, y + INPUT_H / 2, TEXT_SECONDARY, INPUT_PILL);
+    c.fill_round_rect(box_x, y + 6, box_w, 52, 26, theme().input_pill);
+    icon_plus(c, x0 + 36, y + INPUT_H / 2, theme().text_secondary);
+    icon_smiley(c, x0 + 76, y + INPUT_H / 2, theme().text_secondary, theme().input_pill);
 
     let baseline = y + INPUT_H / 2 + 5;
     let draft = chat.draft.text();
     let text_x = box_x + TEXT_INSET;
     if chat.recording == Some(chat.selected) {
-        font::draw(c, text_x, baseline, INPUT_TEXT, TEXT_SECONDARY, "Gravando... clique no botão para enviar, Esc cancela");
+        font::draw(c, text_x, baseline, INPUT_TEXT, theme().text_secondary, "Gravando... clique no botão para enviar, Esc cancela");
         let (send_x, send_y) = send_center(c.w, c.h);
         icon_send(c, send_x, send_y);
         return;
     }
     if draft.is_empty() {
-        font::draw(c, text_x, baseline, INPUT_TEXT, TEXT_SECONDARY, "Digite uma mensagem");
+        font::draw(c, text_x, baseline, INPUT_TEXT, theme().text_secondary, "Digite uma mensagem");
         if chat.focus == Focus::Message && chat.caret_on && chat.window_focused {
             draw_caret(c, text_x, (baseline - 14, 18));
         }
@@ -1926,7 +2008,7 @@ fn input_bar(c: &mut Canvas, x0: i32, chat: &Chat) {
     }
     let (send_x, send_y) = send_center(c.w, c.h);
     if draft.is_empty() {
-        icon_mic(c, send_x, send_y, TEXT_SECONDARY);
+        icon_mic(c, send_x, send_y, theme().text_secondary);
     } else {
         icon_send(c, send_x, send_y);
     }

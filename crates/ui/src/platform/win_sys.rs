@@ -116,6 +116,14 @@ impl<const N: usize> Wide<N> {
     }
 }
 
+pub unsafe fn dark_theme_variable() -> bool {
+    let mut name = Wide::<32>::new();
+    name.text("ZAPZAP_THEME");
+    let mut value = [0u16; 8];
+    let len = GetEnvironmentVariableW(name.units.as_ptr(), value.as_mut_ptr(), value.len() as u32) as usize;
+    len == 4 && value[..4].iter().copied().eq("dark".encode_utf16())
+}
+
 unsafe fn has_argument(word: &str) -> bool {
     let line = GetCommandLineW();
     let mut len = 0;
