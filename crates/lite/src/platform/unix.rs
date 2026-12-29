@@ -1,7 +1,7 @@
 use super::Watched;
 use std::ffi::c_void;
 use std::fs::File;
-use std::io::{self, Read};
+use std::io;
 use std::net::TcpStream;
 use std::os::fd::AsRawFd;
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
@@ -48,22 +48,43 @@ pub fn readable(descriptor: i32) -> bool {
     unsafe { poll(&mut one, 1, 0) != 0 }
 }
 
+#[cfg(not(target_os = "linux"))]
 pub fn code_ranges() -> io::Result<[(usize, usize); 4]> {
-    let mut maps = String::new();
-    File::open("/proc/self/maps")?.read_to_string(&mut maps)?;
+    Err(io::ErrorKind::Unsupported.into())
+}
+
+#[cfg(target_os = "linux")]
+pub fn code_ranges() -> io::Result<[(usize, usize); 4]> {
+    const HEADERS: u64 = 3;
+    const HEADER_COUNT: u64 = 5;
+    const LOADED: u32 = 1;
+    const OWN_HEADERS: u32 = 6;
+    const WRITABLE: u32 = 2;
+    #[repr(C)]
+    struct Header {
+        kind: u32,
+        flags: u32,
+        offset: u64,
+        address: u64,
+        physical: u64,
+        file_size: u64,
+        memory_size: u64,
+        align: u64,
+    }
+    extern "C" {
+        fn getauxval(kind: u64) -> u64;
+    }
+    let (first, count) = unsafe { (getauxval(HEADERS) as *const Header, getauxval(HEADER_COUNT) as usize) };
+    if first.is_null() {
+        return Err(io::ErrorKind::Unsupported.into());
+    }
+    let headers = unsafe { std::slice::from_raw_parts(first, count) };
+    let moved = headers.iter().find(|header| header.kind == OWN_HEADERS).map_or(0, |header| first as usize - header.address as usize);
+    let fixed = headers.iter().filter(|header| header.kind == LOADED && header.flags & WRITABLE == 0);
     let mut ranges = [(0, 0); 4];
-    let files = maps.lines().filter_map(|line| {
-        let mut fields = line.split_whitespace();
-        let (range, permissions) = (fields.next()?, fields.next()?);
-        let path = fields.nth(3)?;
-        if !path.starts_with('/') || (permissions != "r-xp" && permissions != "r--p") {
-            return None;
-        }
-        let (start, end) = range.split_once('-')?;
-        Some((usize::from_str_radix(start, 16).ok()?, usize::from_str_radix(end, 16).ok()?))
-    });
-    for (slot, range) in ranges.iter_mut().zip(files) {
-        *slot = range;
+    for (slot, header) in ranges.iter_mut().zip(fixed) {
+        let start = moved + header.address as usize;
+        *slot = (start & !4095, (start + header.file_size as usize + 4095) & !4095);
     }
     Ok(ranges)
 }
