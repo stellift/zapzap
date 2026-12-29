@@ -1,3 +1,4 @@
+use core::sync::atomic::{AtomicIsize, Ordering};
 use core::arch::asm;
 
 const SYS_READ: isize = 0;
@@ -7,6 +8,8 @@ const SYS_OPEN: isize = 2;
 const SYS_CLOSE: isize = 3;
 const SYS_POLL: isize = 7;
 const SYS_MADVISE: isize = 28;
+const SYS_IOCTL: isize = 16;
+const SYS_USERFAULTFD: isize = 323;
 const MADV_DONTNEED: usize = 4;
 const SYS_SOCKET: isize = 41;
 const SYS_CLOCK_GETTIME: isize = 228;
@@ -194,6 +197,34 @@ fn release_stack() {
     syscall3(SYS_MADVISE, top - 64 * 1024, 64 * 1024, MADV_DONTNEED);
 }
 
+fn page_at_a_time_descriptor() -> isize {
+    static DESCRIPTOR: AtomicIsize = AtomicIsize::new(UNOPENED);
+    const UNOPENED: isize = isize::MIN;
+    const USER_FAULTS_ONLY_AND_CLOSE_ON_EXEC: usize = 1 | 0o2000000;
+    const API: usize = 0xc018aa3f;
+    const VERSION: u64 = 0xaa;
+    const ASYNC_WRITE_PROTECT: u64 = 1 << 15;
+    let opened = DESCRIPTOR.load(Ordering::Relaxed);
+    if opened != UNOPENED {
+        return opened;
+    }
+    let mut fd = syscall3(SYS_USERFAULTFD, USER_FAULTS_ONLY_AND_CLOSE_ON_EXEC, 0, 0);
+    let mut api = [VERSION, ASYNC_WRITE_PROTECT, 0];
+    if fd >= 0 && syscall3(SYS_IOCTL, fd as usize, API, api.as_mut_ptr() as usize) != 0 {
+        syscall3(SYS_CLOSE, fd as usize, 0, 0);
+        fd = -1;
+    }
+    DESCRIPTOR.store(fd, Ordering::Relaxed);
+    fd
+}
+
+fn load_one_page_at_a_time(fd: isize, start: usize, end: usize) {
+    const REGISTER: usize = 0xc020aa00;
+    const WRITE_PROTECT_MODE: u64 = 2;
+    let mut register = [start as u64, (end - start) as u64, WRITE_PROTECT_MODE, 0];
+    syscall3(SYS_IOCTL, fd as usize, REGISTER, register.as_mut_ptr() as usize);
+}
+
 pub fn drop_idle_file_pages() {
     release_stack();
     let mut maps = [0u8; 4096];
@@ -220,6 +251,7 @@ pub fn drop_idle_file_pages() {
         }
         let mut ends = range.split(|&b| b == b'-');
         let (Some(start), Some(end)) = (ends.next().and_then(hex), ends.next().and_then(hex)) else { continue };
+        load_one_page_at_a_time(page_at_a_time_descriptor(), start, end);
         syscall3(SYS_MADVISE, start, end - start, MADV_DONTNEED);
     }
 }
