@@ -69,6 +69,38 @@ pub fn code_ranges() -> io::Result<[(usize, usize); 4]> {
 }
 
 #[cfg(target_arch = "x86_64")]
+pub fn load_one_page_at_a_time(ranges: &[(usize, usize); 4]) {
+    const USERFAULTFD: i64 = 323;
+    const USER_FAULTS_ONLY_AND_CLOSE_ON_EXEC: i32 = 1 | 0o2000000;
+    const API: u64 = 0xc018aa3f;
+    const REGISTER: u64 = 0xc020aa00;
+    const VERSION: u64 = 0xaa;
+    const ASYNC_WRITE_PROTECT: u64 = 1 << 15;
+    const WRITE_PROTECT_MODE: u64 = 2;
+    extern "C" {
+        fn syscall(number: i64, ...) -> i64;
+        fn ioctl(fd: i32, request: u64, ...) -> i32;
+        fn close(fd: i32) -> i32;
+    }
+    let fd = unsafe { syscall(USERFAULTFD, USER_FAULTS_ONLY_AND_CLOSE_ON_EXEC) } as i32;
+    if fd < 0 {
+        return;
+    }
+    let mut api = [VERSION, ASYNC_WRITE_PROTECT, 0];
+    if unsafe { ioctl(fd, API, api.as_mut_ptr()) } != 0 {
+        unsafe { close(fd) };
+        return;
+    }
+    for &(start, end) in ranges.iter().filter(|range| range.1 > range.0) {
+        let mut register = [start as u64, (end - start) as u64, WRITE_PROTECT_MODE, 0];
+        unsafe { ioctl(fd, REGISTER, register.as_mut_ptr()) };
+    }
+}
+
+#[cfg(not(target_arch = "x86_64"))]
+pub fn load_one_page_at_a_time(_: &[(usize, usize); 4]) {}
+
+#[cfg(target_arch = "x86_64")]
 #[inline(never)]
 pub fn sleep(ranges: &[(usize, usize); 4], descriptors: [i32; WAITED], timeout_ms: i32) -> [bool; WAITED] {
     const MADVISE: usize = 28;

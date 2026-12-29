@@ -499,6 +499,7 @@ pub struct History {
     asked: Option<(String, Jid, Instant)>,
     refused: HashSet<String>,
     queries: u32,
+    roomy: bool,
 }
 
 impl History {
@@ -514,6 +515,7 @@ impl History {
             asked: None,
             refused: HashSet::new(),
             queries: 0,
+            roomy: false,
         };
         history.clean();
         history
@@ -682,9 +684,20 @@ impl History {
         if waits || matches!(self.stage, Stage::Idle) {
             return Ok(output);
         }
+        self.make_room(database)?;
         let stage = std::mem::replace(&mut self.stage, Stage::Choose);
         self.stage = self.advance(stage, database, device, &mut output)?;
+        self.make_room(database)?;
         Ok(output)
+    }
+
+    fn make_room(&mut self, database: &Database) -> Result<()> {
+        let reading = matches!(self.stage, Stage::Read(..));
+        if reading != self.roomy {
+            database.lock().execute(if reading { c"PRAGMA cache_size=-64" } else { c"PRAGMA cache_size=-16" })?;
+            self.roomy = reading;
+        }
+        Ok(())
     }
 
     fn advance(

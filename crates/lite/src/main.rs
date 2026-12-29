@@ -1,4 +1,6 @@
 mod appstate;
+#[cfg(feature = "bench")]
+mod bench;
 mod backlog;
 mod calls;
 mod files;
@@ -726,6 +728,11 @@ fn lock_instance(directory: &std::path::Path) -> Option<std::fs::File> {
 }
 
 fn run() -> Result<(), Failure> {
+    #[cfg(feature = "bench")]
+    if let Some(mode) = std::env::args().nth(1) {
+        bench::run(&mode, std::path::Path::new(&std::env::args().nth(2).unwrap_or_default()));
+        return Ok(());
+    }
     let directory = platform::data_directory().ok_or("there is no home directory")?;
     platform::private_directory(&directory)?;
     let Some(_lock) = lock_instance(&directory) else {

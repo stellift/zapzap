@@ -7,7 +7,10 @@ pub struct Idle {
 
 impl Idle {
     pub fn new() -> io::Result<Self> {
-        Ok(Idle { ranges: platform::code_ranges()? })
+        let ranges = platform::code_ranges()?;
+        static ONCE: std::sync::Once = std::sync::Once::new();
+        ONCE.call_once(|| platform::load_one_page_at_a_time(&ranges));
+        Ok(Idle { ranges })
     }
 
     pub fn release(&self) {

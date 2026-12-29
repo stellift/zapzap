@@ -4,6 +4,9 @@ version = "0.1.0"
 edition = "2021"
 publish = false
 
+[features]
+bench = []
+
 [dependencies]
 wacore = { version = "0.7", default-features = false, features = ["voip"] }
 wacore-binary = { version = "0.7", default-features = false }
