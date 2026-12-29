@@ -569,6 +569,9 @@ fn serve(mut session: Session<'_>, store: &store::Store, signal: &SignalStore, s
         }
         let output = history.step(signal, device)?;
         synced(&mut session, store, screen, device, older, output)?;
+        if history.deadline().is_some_and(|at| at <= Instant::now()) {
+            session.idle.release();
+        }
         while let Some(wanted) = older.expired() {
             screen.older_arrived(&wanted)?;
         }

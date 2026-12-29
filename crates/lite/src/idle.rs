@@ -10,6 +10,10 @@ impl Idle {
         Ok(Idle { ranges: platform::code_ranges()? })
     }
 
+    pub fn release(&self) {
+        platform::sleep(&self.ranges, [-1; 5], 0);
+    }
+
     pub fn wait(&self, fd: i32, others: [i32; 3], timeout_ms: i32) -> Ready {
         let descriptors = [fd, platform::input_descriptor(), others[0], others[1], others[2]];
         let mut found = platform::wait(descriptors, timeout_ms.min(100));
