@@ -856,6 +856,9 @@ fn run() -> Result<(), Failure> {
 
 fn main() {
     platform::ignore_children();
+    if let Ok(ranges) = platform::code_ranges() {
+        platform::load_one_page_at_a_time(&ranges);
+    }
     if let Err(error) = run() {
         eprintln!("{error}");
         say(&["NOTICE", "A conexão com o WhatsApp caiu."]);
