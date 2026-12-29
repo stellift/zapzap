@@ -249,6 +249,7 @@ pub fn receive(signal: &SignalStore, device: &Device, node: &NodeRef<'_>) -> Res
         received.nodes.push(ack(node, &info, own));
         return Ok(received);
     }
+    crate::idle::release_code();
     let database = signal.database();
     for (one, other) in [
         (Some(&info.source.sender), info.source.sender_alt.as_ref()),
@@ -268,6 +269,7 @@ pub fn receive(signal: &SignalStore, device: &Device, node: &NodeRef<'_>) -> Res
         info: &info,
     };
 
+    crate::idle::release_code();
     let payloads = payloads(node, own, device.lid.as_ref());
     if payloads.is_empty() {
         if node.get_optional_child("unavailable").is_some() {
@@ -318,6 +320,7 @@ pub fn receive(signal: &SignalStore, device: &Device, node: &NodeRef<'_>) -> Res
         return Ok(received);
     }
 
+    crate::idle::release_code();
     let failure = steps
         .iter()
         .find(|step| matches!(step, Step::Retry(_) | Step::Nack(_)));
@@ -362,6 +365,7 @@ pub fn receive(signal: &SignalStore, device: &Device, node: &NodeRef<'_>) -> Res
         }
         Some(_) => {}
     }
+    crate::idle::release_code();
     Ok(received)
 }
 
@@ -381,6 +385,7 @@ impl Envelope<'_> {
         let Ok(message) = parsed else {
             return Ok(Step::Nack(NackReason::ParsingError));
         };
+        crate::idle::release_code();
         let address = self.sender.to_protocol_address();
         let mut rng: StdRng = rand::make_rng();
         let opened = self
@@ -406,6 +411,7 @@ impl Envelope<'_> {
     }
 
     fn persist(&self, plaintext: Vec<u8>, version: u8, updates: &mut Vec<Update>) -> Result<Step> {
+        crate::idle::release_code();
         let peer = self.info.category == MessageCategory::Peer && self.info.source.is_from_me;
         if peer {
             let Ok(raw) = MessageUtils::unpad_message_ref(&plaintext, version) else {
@@ -614,7 +620,9 @@ impl Envelope<'_> {
             return Ok(());
         }
         let text = text_of(message).unwrap_or(Cow::Borrowed(UNSUPPORTED));
+        crate::idle::release_code();
         crate::media::keep(self.signal.database(), &self.info.id, message)?;
+        crate::idle::release_code();
         self.insert(&text, replied_id(base), updates)
     }
 

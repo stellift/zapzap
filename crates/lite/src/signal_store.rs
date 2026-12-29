@@ -302,6 +302,7 @@ impl Database {
             open: true,
         };
         let value = operation()?;
+        crate::idle::release_code();
         transaction.commit()?;
         Ok(value)
     }
@@ -341,6 +342,7 @@ impl SignalStore {
         self.database.transaction(|| {
             let (mut sessions, mut identities, mut prekeys) =
                 (self.clone(), self.clone(), self.clone());
+            crate::idle::release_code();
             let result = poll_ready(message_decrypt(
                 ciphertext,
                 address,
@@ -351,9 +353,11 @@ impl SignalStore {
                 rng,
                 UsePQRatchet::No,
             ))??;
+            crate::idle::release_code();
             if let Some(id) = result.consumed_prekey_id {
                 self.delete_prekey(id.into())?;
             }
+            crate::idle::release_code();
             persist(result)
         })
     }
@@ -423,12 +427,14 @@ fn decode_identity(bytes: &[u8]) -> Result<IdentityKey> {
 #[async_trait]
 impl SessionStore for SignalStore {
     async fn load_session(&self, address: &ProtocolAddress) -> Result<Option<SessionRecord>> {
+        crate::idle::release_code();
         self.read(
             c"SELECT record FROM sessions WHERE address=?1",
             address.as_str(),
             |bytes| {
                 let mut record = SessionRecord::deserialize(bytes)?;
-                record.waive_counter_lease();
+                crate::idle::release_code();
+        record.waive_counter_lease();
                 Ok(record)
             },
         )
@@ -448,6 +454,7 @@ impl SessionStore for SignalStore {
         address: &ProtocolAddress,
         mut record: SessionRecord,
     ) -> Result<()> {
+        crate::idle::release_code();
         record.waive_counter_lease();
         self.write(
             c"INSERT INTO sessions(address,record) VALUES(?1,?2) ON CONFLICT(address) DO UPDATE SET record=excluded.record",

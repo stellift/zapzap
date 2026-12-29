@@ -66,7 +66,9 @@ impl Screen {
             say(&["FORGET", &index.to_string()]);
             index
         };
+        crate::idle::release_code();
         say(&["CHAT", &index.to_string(), "0", time, &self.name_of(jid)?, ""]);
+        crate::idle::release_code();
         if appstate::muted(&self.database, jid)? {
             say(&["MUTED", &index.to_string(), "1"]);
         }
@@ -82,7 +84,9 @@ impl Screen {
         for row in recent.iter().take(SHOWN_CHATS) {
             let Some((chat, ts)) = row.split_once('\u{1f}') else { continue };
             let Ok(jid) = chat.parse::<Jid>() else { continue };
+            crate::idle::release_code();
             let index = self.add(&jid, &clock_at(ts.parse().unwrap_or(0)))?.to_string();
+            crate::idle::release_code();
             let messages = self.rows(c"SELECT sender || char(31) || id || char(31) || ts || char(31) || from_me || char(31) || reply || char(31) || text FROM messages WHERE chat=?1 ORDER BY ts DESC, id DESC LIMIT 8", Some(chat))?;
             for message in messages.iter().take(SHOWN_MESSAGES).rev() {
                 let fields: Vec<&str> = message.splitn(6, '\u{1f}').collect();
@@ -96,7 +100,9 @@ impl Screen {
             }
             self.count(&jid, &clock_at(ts.parse().unwrap_or(0)))?;
         }
+        crate::idle::release_code();
         self.calls()?;
+        crate::idle::release_code();
         self.stories()?;
         say(&["OPEN"]);
         Ok(())
@@ -196,9 +202,11 @@ impl Screen {
                 history::remember(&self.database, &message.chat, &message.push_name, history::PUSHED)?;
             }
         }
+        crate::idle::release_code();
         let index = self.add(&message.chat, &clock_at(message.ts))?;
         self.restore(index)?;
         let index = index.to_string();
+        crate::idle::release_code();
         self.line("MSG", &index, if message.from_me { "1" } else { "0" }, message.ts, &message.id, &message.reply, &message.text)?;
         if message.is_group && !message.from_me {
             say(&["WHO", &index, &message.id, &self.name_of(&message.sender)?]);

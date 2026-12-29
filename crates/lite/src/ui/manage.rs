@@ -94,11 +94,14 @@ impl Screen {
 
     pub fn open_person(&mut self, jid: &Jid) -> Result<()> {
         let jid = crate::receive::resolve(&self.database, jid)?;
+        crate::idle::release_code();
         let known = self.chats.contains(&jid);
+        crate::idle::release_code();
         let index = self.add(&jid, "")?;
         if known {
             self.restore(index)?;
         }
+        crate::idle::release_code();
         say(&["SHOWCHAT", &index.to_string()]);
         Ok(())
     }
@@ -217,6 +220,7 @@ impl Screen {
         let media = crate::media::of(&self.database, id)?;
         let text = media.as_ref().map_or(text, |media| &media.caption);
         say(&[kind, index, from_me, "0", &stamp_at(ts), id, reply, text]);
+        crate::idle::release_code();
         if appstate::starred(&self.database, id)? {
             say(&["STARRED", index, id, "1"]);
         }
@@ -224,6 +228,7 @@ impl Screen {
             say(&["MEDIA", index, id, &media.kind.to_string(), &media.width.to_string(), &media.height.to_string(), &media.label]);
         }
         let Some(jid) = index.parse::<usize>().ok().and_then(|index| self.chats.get(index)) else { return Ok(()) };
+        crate::idle::release_code();
         let (mine, counts) = crate::receive::reactions_of(&self.database, jid, id)?;
         if !counts.is_empty() {
             say(&["REACTIONS", index, id, &mine, &counts]);
