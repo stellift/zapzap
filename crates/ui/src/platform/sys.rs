@@ -187,6 +187,7 @@ pub fn release(buffer: *const u8, len: usize) {
     }
 }
 
+#[inline(never)]
 fn release_stack() {
     let here = 0u8;
     let top = (core::hint::black_box(&here) as *const u8 as usize - 4096) & !4095;
