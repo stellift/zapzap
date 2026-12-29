@@ -583,14 +583,17 @@ fn serve(mut session: Session<'_>, store: &store::Store, signal: &SignalStore, s
             let output = landed(signal, device, screen, calls, found);
             ring(Some(&mut session), screen, output)?;
         }
+        idle::release_code();
         let output = settings.step(signal, device)?;
         followed(&mut session, screen, output)?;
+        idle::release_code();
         let output = calls.step();
         ring(Some(&mut session), screen, output)?;
         let output = files.step();
         deliver(&mut session, screen, output)?;
         session.others = [history.descriptor().or(settings.descriptor()).unwrap_or(-1), calls.descriptor().unwrap_or(-1), files.descriptor().unwrap_or(-1)];
         let deadline = [rotate, backlog.deadline(), outbox.deadline(), history.deadline(), calls.deadline(), settings.deadline(), older.deadline(), numbers.deadline(), files.deadline()].into_iter().flatten().min();
+        idle::release_code();
         let Some(data) = session.next_node(deadline)? else {
             if rotate.is_none_or(|at| Instant::now() < at) {
                 continue;
@@ -609,6 +612,7 @@ fn serve(mut session: Session<'_>, store: &store::Store, signal: &SignalStore, s
         };
         let node = wacore_binary::marshal::unmarshal_ref(&data)?;
         let attribute = |key: &str| node.get_attr(key).map(|v| v.as_str().into_owned());
+        idle::release_code();
         backlog.handle(&node, Instant::now());
         if matches!(node.tag.as_ref(), "iq" | "ack" | "receipt" | "notification") {
             let output = outbox.handle(signal, device, &node)?;
@@ -650,19 +654,25 @@ fn serve(mut session: Session<'_>, store: &store::Store, signal: &SignalStore, s
                     device.lid = Some(lid);
                     save(store, device)?;
                 }
+                idle::release_code();
                 session.request("passive", "set", "active")?;
                 session.send_node(&presence::available(&device.push_name))?;
+                idle::release_code();
                 if pace.troubled() && device.pn.is_some() {
                     say(&["STATUS", ""]);
                 }
+                idle::release_code();
                 if !device.server_has_prekeys {
                     upload = Some(upload_keys(&mut session, signal, device)?);
                 }
+                idle::release_code();
                 let mut updates = Vec::new();
                 if let (Some(lid), Some(pn)) = (&device.lid, &device.pn) {
                     receive::learn(signal.database(), lid, pn, &mut updates)?;
                 }
+                idle::release_code();
                 screen.load()?;
+                idle::release_code();
                 let output = outbox.connected(signal, device)?;
                 deliver(&mut session, screen, output)?;
                 if device.pn.is_some() {
@@ -699,13 +709,16 @@ fn serve(mut session: Session<'_>, store: &store::Store, signal: &SignalStore, s
             }
             _ => {}
         }
+        idle::release_code();
         if let Some(answer) = stanza::answer(&node, device.pn.as_ref()) {
             session.send_node(&answer)?;
         }
+        idle::release_code();
         if matches!(node.tag.as_ref(), "iq" | "ack" | "call") {
             let output = calls.handle(signal, device, &node)?;
             ring(Some(&mut session), screen, output)?;
         }
+        idle::release_code();
         if matches!(node.tag.as_ref(), "message" | "iq" | "notification") {
             let mut updates = Vec::new();
             if let Some(found) = numbers.handle(signal, &node, &mut updates)? {
@@ -715,8 +728,10 @@ fn serve(mut session: Session<'_>, store: &store::Store, signal: &SignalStore, s
                 let output = landed(signal, device, screen, calls, found);
                 ring(Some(&mut session), screen, output)?;
             }
+            idle::release_code();
             let output = history.handle(signal, &node)?;
             synced(&mut session, store, screen, device, older, output)?;
+            idle::release_code();
             let output = settings.handle(signal, &node)?;
             followed(&mut session, screen, output)?;
         }
@@ -868,10 +883,11 @@ fn run() -> Result<(), Failure> {
 }
 
 fn main() {
-    platform::ignore_children();
     if let Ok(ranges) = platform::code_ranges() {
         platform::load_one_page_at_a_time(&ranges);
     }
+    idle::release_code();
+    platform::ignore_children();
     if let Err(error) = run() {
         eprintln!("{error}");
         say(&["NOTICE", "A conexão com o WhatsApp caiu."]);
