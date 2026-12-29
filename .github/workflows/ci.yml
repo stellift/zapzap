@@ -18,6 +18,7 @@ jobs:
       - uses: actions/checkout@v4
       - name: Fetch the trimmed whatsapp-rust
         run: ./scripts/fetch-fork.sh
+      - uses: dtolnay/rust-toolchain@stable
       - uses: dtolnay/rust-toolchain@nightly
         with:
           components: rust-src
@@ -30,10 +31,10 @@ jobs:
         run: sudo apt-get update && sudo apt-get install -y musl-tools
       - name: Tests
         run: |
-          cargo test -p zapzap-core
-          cargo test -p zapzap-engine
-          cargo test -p zapzap-qr
-          cargo test -p zapzap-lite
+          cargo +stable test -p zapzap-core
+          cargo +stable test -p zapzap-engine
+          cargo +stable test -p zapzap-qr
+          cargo +stable test -p zapzap-lite
       - name: Build the ui (no_std, no libc)
         run: ./scripts/build-linux.sh
       - name: Build the engine (size-optimised)
