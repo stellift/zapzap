@@ -1,7 +1,19 @@
 use crate::platform;
 use std::io;
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+static LIMIT: AtomicUsize = AtomicUsize::new(AT_REST);
+const AT_REST: usize = 640 * 1024;
+const IMPORTING: usize = 960 * 1024;
+
+pub fn allow_importing(importing: bool) {
+    LIMIT.store(if importing { IMPORTING } else { AT_REST }, Ordering::Relaxed);
+}
 
 pub fn release_code() {
+    if platform::resident() < LIMIT.load(Ordering::Relaxed) {
+        return;
+    }
     static RANGES: std::sync::OnceLock<Option<[(usize, usize); 4]>> = std::sync::OnceLock::new();
     if let Some(ranges) = RANGES.get_or_init(|| platform::code_ranges().ok()) {
         platform::sleep(ranges, [-1; 5], 0);

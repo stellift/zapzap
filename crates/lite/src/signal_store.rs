@@ -74,6 +74,7 @@ impl Connection {
     }
 
     pub(crate) fn execute(&self, sql: &CStr) -> Result<()> {
+        crate::idle::release_code();
         let code = unsafe {
             ffi::sqlite3_exec(
                 self.raw,
@@ -91,6 +92,7 @@ impl Connection {
     }
 
     pub(crate) fn prepare(&self, sql: &CStr) -> Result<Statement<'_>> {
+        crate::idle::release_code();
         let mut raw = ptr::null_mut();
         let code = unsafe {
             ffi::sqlite3_prepare_v2(self.raw, sql.as_ptr(), -1, &mut raw, ptr::null_mut())
@@ -166,6 +168,7 @@ impl<'a> Statement<'a> {
     }
 
     pub(crate) fn step(&mut self) -> Result<bool> {
+        crate::idle::release_code();
         match unsafe { ffi::sqlite3_step(self.raw) } {
             ffi::SQLITE_ROW => Ok(true),
             ffi::SQLITE_DONE => Ok(false),

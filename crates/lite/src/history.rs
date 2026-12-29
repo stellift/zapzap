@@ -696,6 +696,7 @@ impl History {
         if reading != self.roomy {
             database.lock().execute(if reading { c"PRAGMA cache_size=-64" } else { c"PRAGMA cache_size=-16" })?;
             self.roomy = reading;
+            crate::idle::allow_importing(reading);
         }
         Ok(())
     }
