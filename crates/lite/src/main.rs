@@ -77,6 +77,7 @@ struct Session<'a> {
 impl<'a> Session<'a> {
     fn open(device: &Device, input: &'a mut idle::Input) -> Result<Self, Failure> {
         let socket = net::WebSocket::open(&BASE64_STANDARD.encode(random::<16>()?))?;
+        idle::release_code();
         let mut session = Session { socket, frames: FrameDecoder::new(), write: None, read: None, idle: idle::Idle::new()?, input, sent: 0, pulse: pulse::Pulse::new(Instant::now()), others: [-1; 3] };
         let payload = waproto::codec::client_payload_to_vec(&device.get_client_payload());
         let mut handshake = XxHandshakeState::new(device.noise_key.clone(), payload, &WA_CONN_HEADER)?;
@@ -88,6 +89,7 @@ impl<'a> Session<'a> {
         let outcome = handshake.finish()?;
         session.write = Some((outcome.write_cipher, 0));
         session.read = Some((outcome.read_cipher, 0));
+        idle::release_code();
         Ok(session)
     }
 
@@ -728,6 +730,7 @@ fn lock_instance(directory: &std::path::Path) -> Option<std::fs::File> {
 }
 
 fn run() -> Result<(), Failure> {
+    idle::release_code();
     #[cfg(feature = "bench")]
     if let Some(mode) = std::env::args().nth(1) {
         bench::run(&mode, std::path::Path::new(&std::env::args().nth(2).unwrap_or_default()));
@@ -740,14 +743,22 @@ fn run() -> Result<(), Failure> {
         std::io::copy(&mut std::io::stdin().lock(), &mut std::io::sink())?;
         return Ok(());
     };
+    idle::release_code();
     let database = Database::open(&directory.join("lite.db"))?;
+    idle::release_code();
     let store = store::Store::open(&database)?;
+    idle::release_code();
     let mut device = load_device(&store)?;
+    idle::release_code();
     receive::create_tables(&database)?;
+    idle::release_code();
     database.lock().execute(media::SCHEMA)?;
     history::create_tables(&database)?;
+    idle::release_code();
     appstate::create_tables(&database)?;
+    idle::release_code();
     send::create_tables(&database)?;
+    idle::release_code();
     let mut screen = ui::Screen::new(&database)?;
     let mut outbox = send::Outbox::new();
     let mut history = history::History::new(directory.clone(), net::open_media);
@@ -765,6 +776,7 @@ fn run() -> Result<(), Failure> {
         say(&["NOTICE", "Conectando ao WhatsApp..."]);
     }
 
+    idle::release_code();
     let mut input = idle::Input::default();
     let idle = idle::Idle::new()?;
     let mut versioned = false;
@@ -777,6 +789,7 @@ fn run() -> Result<(), Failure> {
                     (device.app_version_primary, device.app_version_secondary, device.app_version_tertiary) = (primary, secondary, tertiary);
                 }
                 versioned = true;
+                idle::release_code();
             }
             let session = Session::open(&device, &mut input)?;
             serve(session, &store, &signal, &mut screen, &mut outbox, &mut device, &mut pace, &mut history, &mut calls, &mut settings, &mut older, &mut numbers, &mut files)

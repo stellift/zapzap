@@ -1,6 +1,13 @@
 use crate::platform;
 use std::io;
 
+pub fn release_code() {
+    static RANGES: std::sync::OnceLock<Option<[(usize, usize); 4]>> = std::sync::OnceLock::new();
+    if let Some(ranges) = RANGES.get_or_init(|| platform::code_ranges().ok()) {
+        platform::sleep(ranges, [-1; 5], 0);
+    }
+}
+
 pub struct Idle {
     ranges: [(usize, usize); 4],
 }

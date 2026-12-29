@@ -24,9 +24,31 @@ fn connect(host: &str) -> io::Result<Tls> {
     let name = ServerName::try_from(host.to_string()).map_err(io::Error::other)?;
     let mut connection = ClientConnection::new(Arc::new(config), name).map_err(io::Error::other)?;
     connection.set_buffer_limit(Some(8192));
-    let socket = TcpStream::connect((host, 443))?;
+    crate::idle::release_code();
+    let mut socket = TcpStream::connect((host, 443))?;
     socket.set_read_timeout(Some(Duration::from_secs(30)))?;
+    handshake(&mut connection, &mut socket)?;
     Ok(StreamOwned::new(connection, socket))
+}
+
+fn handshake(connection: &mut ClientConnection, socket: &mut TcpStream) -> io::Result<()> {
+    while connection.is_handshaking() || connection.wants_write() {
+        while connection.wants_write() {
+            connection.write_tls(socket)?;
+        }
+        if connection.is_handshaking() {
+            if connection.read_tls(socket)? == 0 {
+                return Err(io::ErrorKind::UnexpectedEof.into());
+            }
+            crate::idle::release_code();
+            if let Err(error) = connection.process_new_packets() {
+                let _ = connection.write_tls(socket);
+                return Err(io::Error::new(io::ErrorKind::InvalidData, error));
+            }
+            crate::idle::release_code();
+        }
+    }
+    Ok(())
 }
 
 pub fn open_media(host: &str) -> io::Result<Link> {
