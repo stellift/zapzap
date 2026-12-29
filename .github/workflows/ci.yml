@@ -33,17 +33,20 @@ jobs:
           cargo test -p zapzap-core
           cargo test -p zapzap-engine
           cargo test -p zapzap-qr
+          cargo test -p zapzap-lite
       - name: Build the ui (no_std, no libc)
         run: ./scripts/build-linux.sh
       - name: Build the engine (size-optimised)
-        run: ./scripts/build-engine.sh
+        run: |
+          ./scripts/build-engine.sh
+          ZAPZAP_PACKAGE=zapzap-engine ./scripts/build-engine.sh
       - name: Build the demo core (static)
         run: CC_x86_64_unknown_linux_musl=gcc cargo build --release -p zapzap-core --bin zapzap-core --target x86_64-unknown-linux-musl
       - name: Collect
         run: |
           mkdir -p dist
           cp target/x86_64-unknown-none/release/zapzap-ui dist/
-          cp target/zapzap-engine dist/
+          cp target/zapzap-lite target/zapzap-call target/zapzap-engine dist/
           cp target/x86_64-unknown-linux-musl/release/zapzap-core dist/
           cp scripts/run-linux.sh scripts/install-linux.sh dist/
           ls -l dist | tee "$GITHUB_STEP_SUMMARY"
@@ -82,7 +85,7 @@ jobs:
           cargo test -p zapzap-qr
       - name: Build
         run: cargo build --release -p zapzap-engine -p zapzap-core --bins
-      - name: Build the minimal engine (Windows only)
+      - name: Build the default engine (Windows only)
         if: runner.os == 'Windows'
         run: cargo build --release -p zapzap-lite -p zapzap-call
       - uses: dtolnay/rust-toolchain@nightly

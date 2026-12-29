@@ -6,11 +6,13 @@ if [ "$1" = "--demo" ]; then
     core="$root/target/x86_64-unknown-linux-musl/release/zapzap-core"
     [ -x "$core" ] || core="$root/target/release/zapzap-core"
 else
-    core="$root/target/zapzap-engine"
-    [ -x "$core" ] || core="$root/target/release/zapzap-engine"
+    core="$root/target/zapzap-lite"
+    [ -x "$core" ] || core="$root/target/release/zapzap-lite"
     [ "$1" = "--live" ] && shift
-    if [ "$1" = "--lite" ]; then
-        core="$root/target/zapzap-lite"
+    [ "$1" = "--lite" ] && shift
+    if [ "$1" = "--full" ]; then
+        core="$root/target/zapzap-engine"
+        [ -x "$core" ] || core="$root/target/release/zapzap-engine"
         shift
     fi
 fi

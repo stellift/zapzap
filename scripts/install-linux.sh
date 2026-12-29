@@ -2,11 +2,11 @@
 set -eu
 here=$(dirname "$(readlink -f "$0")")
 prefix="${PREFIX:-$HOME/.local}"
-name=zapzap-engine
+name=zapzap-lite
 flag=
-if [ "${1:-}" = "--lite" ]; then
-    name=zapzap-lite
-    flag=--lite
+if [ "${1:-}" = "--full" ]; then
+    name=zapzap-engine
+    flag=--full
 fi
 if [ -x "$here/zapzap-ui" ]; then
     ui="$here/zapzap-ui"
@@ -17,7 +17,7 @@ else
     engine="$here/../target/$name"
     call="$here/../target/zapzap-call"
 fi
-[ -n "$flag" ] || call=
+[ -z "$flag" ] || call=
 for file in "$ui" "$engine" ${call:+"$call"}; do
     [ -x "$file" ] || { echo "missing $file: build first (see README)" >&2; exit 1; }
 done
