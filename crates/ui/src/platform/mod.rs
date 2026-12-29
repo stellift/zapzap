@@ -67,4 +67,6 @@ pub enum Event {
     Motion { x: i32, y: i32, pressed: bool },
     Focus(bool),
     Paste,
+    #[cfg_attr(windows, allow(dead_code))]
+    Ignored,
 }

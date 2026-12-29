@@ -680,7 +680,7 @@ unsafe fn run(envp: *const *const u8) -> ! {
                     }
                     dirty = true;
                 }
-                Event::Key(_) | Event::Click { .. } | Event::RightClick { .. } | Event::Scroll { .. } | Event::Paste => {}
+                Event::Key(_) | Event::Click { .. } | Event::RightClick { .. } | Event::Scroll { .. } | Event::Paste | Event::Ignored => {}
             }
             if !window.has_pending() {
                 break;

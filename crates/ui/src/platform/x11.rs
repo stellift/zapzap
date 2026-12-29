@@ -225,6 +225,9 @@ impl Window {
                 EV_CLIENT_MESSAGE if u32_at(&ev, 12) == self.delete_atom => return Event::Close,
                 _ => {}
             }
+            if !self.has_pending() {
+                return Event::Ignored;
+            }
         }
     }
 
