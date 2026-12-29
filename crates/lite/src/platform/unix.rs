@@ -146,12 +146,13 @@ pub fn sleep(ranges: &[(usize, usize); 4], descriptors: [i32; WAITED], timeout_m
     wait(descriptors, timeout_ms)
 }
 
-pub fn resident() -> usize {
+pub fn resident() -> (usize, usize) {
     static STATM: std::sync::OnceLock<Option<File>> = std::sync::OnceLock::new();
     let mut text = [0u8; 64];
     let read = STATM.get_or_init(|| File::open("/proc/self/statm").ok()).as_ref().and_then(|file| file.read_at(&mut text, 0).ok()).unwrap_or(0);
-    let pages = text[..read].split(|&byte| byte == b' ').nth(1).and_then(|field| std::str::from_utf8(field).ok()).and_then(|field| field.parse::<usize>().ok());
-    pages.map_or(usize::MAX, |pages| pages * 4096)
+    let mut fields = text[..read].split(|&byte| byte == b' ').skip(1).map(|field| std::str::from_utf8(field).ok().and_then(|field| field.parse::<usize>().ok()));
+    let mut bytes = || fields.next().flatten().map_or(usize::MAX, |pages| pages * 4096);
+    (bytes(), bytes())
 }
 
 pub fn input_descriptor() -> i32 {

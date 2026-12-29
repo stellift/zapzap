@@ -3,7 +3,8 @@ use std::io;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 static LIMIT: AtomicUsize = AtomicUsize::new(AT_REST);
-const AT_REST: usize = 640 * 1024;
+const AT_REST: usize = 512 * 1024;
+const WORTH_RELEASING: usize = 160 * 1024;
 const IMPORTING: usize = 960 * 1024;
 
 pub fn allow_importing(importing: bool) {
@@ -11,9 +12,14 @@ pub fn allow_importing(importing: bool) {
 }
 
 pub fn release_code() {
-    if platform::resident() < LIMIT.load(Ordering::Relaxed) {
+    let (resident, mapped) = platform::resident();
+    if resident < LIMIT.load(Ordering::Relaxed) || mapped < WORTH_RELEASING {
         return;
     }
+    release_now();
+}
+
+pub fn release_now() {
     static RANGES: std::sync::OnceLock<Option<[(usize, usize); 4]>> = std::sync::OnceLock::new();
     if let Some(ranges) = RANGES.get_or_init(|| platform::code_ranges().ok()) {
         platform::sleep(ranges, [-1; 5], 0);

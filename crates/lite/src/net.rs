@@ -40,12 +40,12 @@ fn handshake(connection: &mut ClientConnection, socket: &mut TcpStream) -> io::R
             if connection.read_tls(socket)? == 0 {
                 return Err(io::ErrorKind::UnexpectedEof.into());
             }
-            crate::idle::release_code();
+            crate::idle::release_now();
             if let Err(error) = connection.process_new_packets() {
                 let _ = connection.write_tls(socket);
                 return Err(io::Error::new(io::ErrorKind::InvalidData, error));
             }
-            crate::idle::release_code();
+            crate::idle::release_now();
         }
     }
     Ok(())

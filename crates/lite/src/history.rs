@@ -693,10 +693,10 @@ impl History {
 
     fn make_room(&mut self, database: &Database) -> Result<()> {
         let reading = matches!(self.stage, Stage::Read(..));
+        crate::idle::allow_importing(!matches!(self.stage, Stage::Idle | Stage::Choose | Stage::Connect(..)));
         if reading != self.roomy {
             database.lock().execute(if reading { c"PRAGMA cache_size=-64" } else { c"PRAGMA cache_size=-16" })?;
             self.roomy = reading;
-            crate::idle::allow_importing(reading);
         }
         Ok(())
     }

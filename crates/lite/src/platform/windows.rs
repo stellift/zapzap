@@ -57,8 +57,8 @@ pub fn code_ranges() -> io::Result<[(usize, usize); 4]> {
 
 pub fn load_one_page_at_a_time(_: &[(usize, usize); 4]) {}
 
-pub fn resident() -> usize {
-    0
+pub fn resident() -> (usize, usize) {
+    (0, 0)
 }
 
 pub fn sleep(_: &[(usize, usize); 4], descriptors: [i32; WAITED], timeout_ms: i32) -> [bool; WAITED] {
